@@ -271,7 +271,12 @@ namespace Indey.UIPrefabBuilder.UI
                 SessionImageArchive.RestoreDesignContext(session.StorageName);
                 ApplyDesignMeasurements(session.DesignMeasurements);
             }
-            catch (Exception e) { Debug.LogWarning("[UIPrefabBuilder] Failed to load session: " + e.Message); }
+            catch (Exception e)
+            {
+                var msg = $"[UIPrefabBuilder] Failed to load session '{id}': {e.Message}";
+                ConsoleLogger.Warning(msg);
+                Debug.LogWarning(msg);
+            }
         }
 
         public List<ChatSession> ListSessions()
@@ -293,7 +298,12 @@ namespace Indey.UIPrefabBuilder.UI
                     var s = JsonConvert.DeserializeObject<ChatSession>(File.ReadAllText(f));
                     if (s != null) result.Add(s);
                 }
-                catch { }
+                catch (Exception e)
+                {
+                    var msg = $"[UIPrefabBuilder] Failed to parse session '{Path.GetFileName(f)}': {e.Message}";
+                    ConsoleLogger.Warning(msg);
+                    Debug.LogWarning(msg);
+                }
             }
             _sessionListCache = result.OrderByDescending(s => s.UpdatedAt).ToList();
             _sessionListDirty = false;
@@ -902,7 +912,12 @@ namespace Indey.UIPrefabBuilder.UI
                     continue;
                 }
                 try { WriteSession(session, fileStem); }
-                catch (Exception e) { Debug.LogWarning("[UIPrefabBuilder] Failed to rename session: " + e.Message); }
+                catch (Exception e)
+                {
+                    var msg = $"[UIPrefabBuilder] Failed to rename session '{Path.GetFileName(file)}': {e.Message}";
+                    ConsoleLogger.Warning(msg);
+                    Debug.LogWarning(msg);
+                }
             }
         }
 
@@ -1067,7 +1082,9 @@ namespace Indey.UIPrefabBuilder.UI
             }
             catch (Exception e)
             {
-                Debug.LogWarning("[UIPrefabBuilder] Failed to rename log: " + e.Message);
+                var msg = $"[UIPrefabBuilder] Failed to rename log '{oldStem}' -> '{newStem}': {e.Message}";
+                ConsoleLogger.Warning(msg);
+                Debug.LogWarning(msg);
             }
         }
 

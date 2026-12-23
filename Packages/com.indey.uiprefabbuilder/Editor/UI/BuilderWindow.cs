@@ -1248,16 +1248,23 @@ namespace Indey.UIPrefabBuilder.UI
                     }
                     else
                     {
-                        settings.SupportsVision = false;
-                        settings.AutoDisableVisualVerification();
-                        settings.Save();
                         FreezeTurnTimer();
                         var reason = result?.Reason ?? "Unknown failure.";
-                        AddBubble(BubbleType.Error,
-                            "Task aborted: vision probe failed. Supports Vision has been turned off.\n\n" + reason);
+                        var inconclusive = result != null && result.IsAuthOrNetworkError;
+                        if (!inconclusive)
+                        {
+                            settings.SupportsVision = false;
+                            settings.AutoDisableVisualVerification();
+                            settings.Save();
+                        }
+                        AddBubble(BubbleType.Error, inconclusive
+                            ? "Task aborted: vision probe could not be completed. Supports Vision setting left unchanged.\n\n" + reason
+                            : "Task aborted: vision probe failed. Supports Vision has been turned off.\n\n" + reason);
                         EditorUtility.DisplayDialog(
-                            "Vision Probe Failed",
-                            "This image task was cancelled because the model/endpoint failed the vision probe.\n\n" + reason,
+                            inconclusive ? "Vision Probe Inconclusive" : "Vision Probe Failed",
+                            inconclusive
+                                ? "This image task was cancelled because vision support could not be verified (auth/network/probe error).\nCheck the API Key, network and endpoint, then try again.\n\n" + reason
+                                : "This image task was cancelled because the model/endpoint failed the vision probe.\n\n" + reason,
                             "OK");
                         _needsRepaint = true;
                     }

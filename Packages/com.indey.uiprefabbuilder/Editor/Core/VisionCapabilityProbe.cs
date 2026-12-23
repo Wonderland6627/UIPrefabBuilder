@@ -159,6 +159,7 @@ namespace Indey.UIPrefabBuilder.Core
                         onDone?.Invoke(new VisionProbeResult
                         {
                             Supported = false,
+                            IsAuthOrNetworkError = true,
                             Reason = "A concurrent vision probe finished without a successful cache."
                         });
                     }

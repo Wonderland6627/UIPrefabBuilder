@@ -1,6 +1,8 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Indey.UIPrefabBuilder.Logging;
+using UnityEngine;
 
 namespace Indey.UIPrefabBuilder.Async
 {
@@ -20,6 +22,11 @@ namespace Indey.UIPrefabBuilder.Async
                 catch (Exception e)
                 {
                     if (onError != null) MainThreadDispatcher.Enqueue(() => onError(e));
+                    else MainThreadDispatcher.Enqueue(() =>
+                    {
+                        ConsoleLogger.Error($"[BackgroundWorker] Unhandled exception (no error callback): {e.GetType().Name}: {e.Message}");
+                        Debug.LogException(e);
+                    });
                 }
             }, ct);
         }
@@ -38,6 +45,11 @@ namespace Indey.UIPrefabBuilder.Async
                 catch (Exception e)
                 {
                     if (onError != null) MainThreadDispatcher.Enqueue(() => onError(e));
+                    else MainThreadDispatcher.Enqueue(() =>
+                    {
+                        ConsoleLogger.Error($"[BackgroundWorker] Unhandled exception (no error callback): {e.GetType().Name}: {e.Message}");
+                        Debug.LogException(e);
+                    });
                 }
             }, ct);
         }

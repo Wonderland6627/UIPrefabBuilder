@@ -59,7 +59,7 @@ namespace Indey.UIPrefabBuilder.Core
         public void RefreshApiKey() => _cachedApiKey = SecureKeyStore.LoadApiKey();
 
         /// <summary>
-        /// Non-streaming multimodal probe: sends a 1x1 PNG and asks the model to reply VISION_OK.
+        /// Non-streaming multimodal probe: sends a small 32x32 PNG and asks the model to reply VISION_OK.
         /// Does not use tools or enter MessageHistory.
         /// Must be called from the main thread (EditorPrefs / settings are snapshotted before Task.Run).
         /// </summary>
@@ -92,9 +92,11 @@ namespace Indey.UIPrefabBuilder.Core
                         return;
                     }
 
-                    // 1x1 red PNG
-                    const string TinyPngBase64 =
-                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+                    // 32x32 red PNG. Must not be 1x1: strict endpoints reject
+                    // images under 8px with invalid_image (e.g. grok-4.7 via
+                    // baseai.rivergame) before the model ever sees the image.
+                    const string ProbePngBase64 =
+                        "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKElEQVR4nO3NsQ0AAAzCMP5/un0CNkuZ41wybXsHAAAAAAAAAAAAxR4yw/wuPL6QkAAAAABJRU5ErkJggg==";
 
                     var messages = new JArray
                     {
@@ -113,7 +115,7 @@ namespace Indey.UIPrefabBuilder.Core
                                     ["type"] = "image_url",
                                     ["image_url"] = new JObject
                                     {
-                                        ["url"] = "data:image/png;base64," + TinyPngBase64,
+                                        ["url"] = "data:image/png;base64," + ProbePngBase64,
                                         ["detail"] = "low"
                                     }
                                 }
@@ -178,6 +180,7 @@ namespace Indey.UIPrefabBuilder.Core
                 catch (OperationCanceledException) { }
                 catch (Exception e)
                 {
+                    ConsoleLogger.Warning($"[VisionProbe] Exception: {FormatExceptionDetail(e)}");
                     MainThreadDispatcher.Enqueue(() => onError?.Invoke(e));
                 }
             }, ct);
@@ -208,10 +211,28 @@ namespace Indey.UIPrefabBuilder.Core
                 };
             }
 
+            // The probe PNG itself was rejected (e.g. a strict endpoint demanding
+            // >= 8px). That proves an image decoder exists — it says nothing
+            // about vision support, so never classify it as "no vision".
+            if (IsInvalidProbeImageError(lower))
+            {
+                return new VisionProbeResult
+                {
+                    Supported = false,
+                    IsAuthOrNetworkError = true,
+                    Reason = $"API rejected the probe image itself, not the model's vision. " +
+                             $"Check the endpoint's image limits (HTTP {statusCode}).\n{Truncate(body, 400)}"
+                };
+            }
+
+            // Bare "image"/"vision" words must not count: any payload error
+            // mentioning them (invalid_image, dimensions, ...) is not proof
+            // that the model lacks vision — require an explicit refusal.
             bool looksLikeNoVision =
-                lower.Contains("image") || lower.Contains("vision") || lower.Contains("multimodal")
+                lower.Contains("multimodal")
                 || lower.Contains("does not support") || lower.Contains("unsupported")
-                || lower.Contains("not support") || lower.Contains("invalid content");
+                || lower.Contains("not support") || lower.Contains("invalid content")
+                || lower.Contains("does not accept");
 
             if (statusCode == 400 && looksLikeNoVision)
             {
@@ -223,12 +244,22 @@ namespace Indey.UIPrefabBuilder.Core
                 };
             }
 
+            // Unrecognized HTTP failure is inconclusive (auth/network/config),
+            // not proof the model/endpoint has no vision.
             return new VisionProbeResult
             {
                 Supported = false,
-                IsAuthOrNetworkError = statusCode >= 500 || statusCode == 429,
+                IsAuthOrNetworkError = true,
                 Reason = $"Vision probe HTTP {statusCode}: {Truncate(body, 400)}"
             };
+        }
+
+        private static bool IsInvalidProbeImageError(string lowerBody)
+        {
+            if (string.IsNullOrEmpty(lowerBody)) return false;
+            if (!lowerBody.Contains("invalid_image")) return false;
+            return lowerBody.Contains("too small") || lowerBody.Contains("dimension")
+                || lowerBody.Contains("pixel") || lowerBody.Contains("decode");
         }
 
         private static string ReadFinishReason(string json)
@@ -376,13 +407,13 @@ namespace Indey.UIPrefabBuilder.Core
                 }
                 catch (OperationCanceledException)
                 {
+                    ConsoleLogger.Warning("[LLM] Summarize request timed out.");
                     MainThreadDispatcher.Enqueue(() => onError?.Invoke(new InvalidOperationException("总结请求超时。")));
                 }
                 catch (Exception e)
                 {
-                    var detail = e.InnerException != null
-                        ? $"{e.Message} -> {e.InnerException.Message}"
-                        : e.Message;
+                    var detail = FormatExceptionDetail(e);
+                    ConsoleLogger.Warning($"[LLM] Summarize request failed: {detail}");
                     MainThreadDispatcher.Enqueue(() => onError?.Invoke(new InvalidOperationException(detail, e)));
                 }
             });
@@ -455,6 +486,7 @@ namespace Indey.UIPrefabBuilder.Core
                         if (attempt > 0)
                             await Task.Delay(1000 * attempt, ct);
 
+                        var attemptStart = DateTime.UtcNow;
                         HttpResponseMessage resp = null;
                         try
                         {
@@ -497,7 +529,9 @@ namespace Indey.UIPrefabBuilder.Core
                                 if (statusCode == 400 || statusCode == 401 || statusCode == 403 || statusCode == 404)
                                     throw new InvalidOperationException($"HTTP {statusCode}: {TrimError(errBody)}");
 
+                                var elapsedSec = (DateTime.UtcNow - attemptStart).TotalSeconds;
                                 lastEx = new InvalidOperationException($"HTTP {statusCode}: {TrimError(errBody)}");
+                                ConsoleLogger.Warning($"[LLM] Retryable HTTP {statusCode} (step={stepId}, attempt={attempt + 1}/{maxRetries}, elapsed={elapsedSec:0.1}s): {TrimError(errBody)}");
                                 resp.Dispose();
                                 continue;
                             }
@@ -516,20 +550,25 @@ namespace Indey.UIPrefabBuilder.Core
                         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                         catch (OperationCanceledException)
                         {
+                            var elapsedSec = (DateTime.UtcNow - attemptStart).TotalSeconds;
                             lastEx = new TimeoutException($"Model request timed out after {Math.Max(15, _settings.RequestTimeoutSeconds)}s.");
-                            ConsoleLogger.Warning("[Agent] " + lastEx.Message);
+                            ConsoleLogger.Warning($"[LLM] {lastEx.Message} (step={stepId}, attempt={attempt + 1}/{maxRetries}, timeoutAttempt={timeoutAttempts + 1}/{maxTimeoutAttempts}, elapsed={elapsedSec:0.1}s)");
                             if (++timeoutAttempts >= maxTimeoutAttempts) break;
                         }
                         catch (TimeoutException e)
                         {
+                            var elapsedSec = (DateTime.UtcNow - attemptStart).TotalSeconds;
                             lastEx = e;
-                            ConsoleLogger.Warning("[Agent] " + e.Message);
+                            ConsoleLogger.Warning($"[LLM] {e.Message} (step={stepId}, attempt={attempt + 1}/{maxRetries}, timeoutAttempt={timeoutAttempts + 1}/{maxTimeoutAttempts}, elapsed={elapsedSec:0.1}s)");
                             if (++timeoutAttempts >= maxTimeoutAttempts) break;
                         }
                         catch (InvalidOperationException) { throw; }
                         catch (Exception e)
                         {
+                            var elapsedSec = (DateTime.UtcNow - attemptStart).TotalSeconds;
                             lastEx = e;
+                            var retryHint = attempt + 1 < maxRetries ? "retrying" : "no retries left";
+                            ConsoleLogger.Warning($"[LLM] Request exception (step={stepId}, attempt={attempt + 1}/{maxRetries}, elapsed={elapsedSec:0.1}s, {retryHint}): {FormatExceptionDetail(e)}");
                         }
                         finally
                         {
@@ -547,9 +586,7 @@ namespace Indey.UIPrefabBuilder.Core
                 catch (OperationCanceledException) { }
                 catch (Exception e)
                 {
-                    var detail = e.InnerException != null
-                        ? $"{e.Message} -> {e.InnerException.GetType().Name}: {e.InnerException.Message}"
-                        : e.Message;
+                    var detail = FormatExceptionDetail(e);
                     var wrapped = new InvalidOperationException(detail, e);
                     MainThreadDispatcher.Enqueue(() => onError?.Invoke(wrapped));
                 }
@@ -808,6 +845,8 @@ namespace Indey.UIPrefabBuilder.Core
             var toolCalls = new Dictionary<int, ToolCallInfo>();
             string continuityJson = null;
             bool reasoningFieldPresent = false;
+            bool receivedDone = false;
+            int sseParseErrors = 0;
             int promptTokens = 0, completionTokens = 0, reasoningTokens = 0;
             var deadline = DateTime.UtcNow + budget;
 
@@ -832,7 +871,11 @@ namespace Indey.UIPrefabBuilder.Core
                 var line = await lineTask;
                 if (string.IsNullOrEmpty(line) || !line.StartsWith("data:")) continue;
                 var data = line.Substring(line.IndexOf(':') + 1).Trim();
-                if (data == "[DONE]") break;
+                if (data == "[DONE]")
+                {
+                    receivedDone = true;
+                    break;
+                }
                 try
                 {
                     var json = JObject.Parse(data);
@@ -900,11 +943,24 @@ namespace Indey.UIPrefabBuilder.Core
 
                     ReadUsage(json["usage"] as JObject, ref promptTokens, ref completionTokens, ref reasoningTokens);
                 }
-                catch { }
+                catch (Exception e)
+                {
+                    if (++sseParseErrors <= 3)
+                        ConsoleLogger.Warning($"[LLM] Failed to parse SSE chunk (#{sseParseErrors}): {e.Message} | data={Truncate(data, 200)}");
+                }
             }
+
+            if (sseParseErrors > 3)
+                ConsoleLogger.Warning($"[LLM] Total SSE chunk parse errors in stream: {sseParseErrors}");
 
             var thinkingStr = thinkingBuf.ToString();
             var contentStr = contentBuf.ToString();
+
+            if (!receivedDone && !ct.IsCancellationRequested
+                && string.IsNullOrEmpty(contentStr) && string.IsNullOrEmpty(thinkingStr) && toolCalls.Count == 0)
+            {
+                ConsoleLogger.Warning("[LLM] SSE stream ended without [DONE] and produced no content, thinking, or tool calls.");
+            }
 
             if (string.IsNullOrEmpty(thinkingStr))
             {
@@ -1005,6 +1061,14 @@ namespace Indey.UIPrefabBuilder.Core
             {
                 try { var _ = finished.Exception; } catch { }
             }, TaskContinuationOptions.ExecuteSynchronously);
+        }
+
+        static string FormatExceptionDetail(Exception e)
+        {
+            if (e == null) return string.Empty;
+            return e.InnerException != null
+                ? $"{e.GetType().Name}: {e.Message} -> {e.InnerException.GetType().Name}: {e.InnerException.Message}"
+                : $"{e.GetType().Name}: {e.Message}";
         }
 
         static void ReadUsage(JObject usage, ref int promptTokens, ref int completionTokens, ref int reasoningTokens)

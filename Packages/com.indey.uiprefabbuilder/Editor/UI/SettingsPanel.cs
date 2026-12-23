@@ -151,15 +151,20 @@ namespace Indey.UIPrefabBuilder.UI
                 }
                 else
                 {
-                    settings.SupportsVision = false;
-                    settings.AutoDisableVisualVerification();
                     var reason = result?.Reason ?? "Unknown failure.";
-                    _visionProbeStatus = "Vision not available.";
+                    var inconclusive = result != null && result.IsAuthOrNetworkError;
+                    settings.SupportsVision = false;
+                    if (!inconclusive)
+                        settings.AutoDisableVisualVerification();
+                    _visionProbeStatus = inconclusive ? "Vision probe inconclusive." : "Vision not available.";
                     PersistKeyAndSettings(settings);
                     EditorUtility.DisplayDialog(
-                        "Vision Not Supported",
-                        "Supports Vision was turned off because the probe failed.\n\n" + reason +
-                        "\n\nYou can still build UI with text-only prompts.",
+                        inconclusive ? "Vision Probe Inconclusive" : "Vision Not Supported",
+                        inconclusive
+                            ? "Supports Vision was not enabled because the probe could not be completed (auth/network/probe error).\nCheck the API Key, network and endpoint, then try again.\n\n" + reason +
+                              "\n\nYou can still build UI with text-only prompts."
+                            : "Supports Vision was turned off because the probe failed.\n\n" + reason +
+                              "\n\nYou can still build UI with text-only prompts.",
                         "OK");
                 }
                 RequestRepaint();

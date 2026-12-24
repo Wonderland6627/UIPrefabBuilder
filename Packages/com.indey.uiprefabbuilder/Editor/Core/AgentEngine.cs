@@ -21,6 +21,7 @@ namespace Indey.UIPrefabBuilder.Core
         private readonly ToolRegistry _toolRegistry = new ToolRegistry();
         private readonly TransactionManager _txManager = new TransactionManager();
         private LLMClient _llm;
+        private AgentLanguage _promptLanguage;
 
         private AgentState _state = AgentState.Idle;
         private CancellationTokenSource _cts;
@@ -150,6 +151,7 @@ namespace Indey.UIPrefabBuilder.Core
         public event Action<ActionResult> OnExecuted;
         public event Action<string, string, string> OnToolCall;
         public event Action<string> OnDirective;
+        public event Action<string, UIExecutionPlan, bool> OnPlanSubmitted;
 
         public AgentEngine(BuilderSettings settings)
         {
@@ -221,7 +223,7 @@ namespace Indey.UIPrefabBuilder.Core
 
             LogMessageAudit("user", _history.AddUser(_pendingMessage));
             BeginPipeline(hasDesignImage: false);
-            _txManager.Begin("AI Agent Task");
+            if (!_reviewPlan) _txManager.Begin("AI Agent Task");
             TransitionTo(AgentState.Thinking);
         }
 
@@ -318,7 +320,7 @@ namespace Indey.UIPrefabBuilder.Core
                 InjectDirective(meta);
             }
             BeginPipeline(hasDesignImage: true);
-            _txManager.Begin("AI Agent Task");
+            if (!_reviewPlan) _txManager.Begin("AI Agent Task");
             TransitionTo(AgentState.Thinking);
         }
 
@@ -572,7 +574,7 @@ namespace Indey.UIPrefabBuilder.Core
                 case AgentPhase.ResolveAssets:
                     sb.AppendLine("- Match sprites with match_sprite_by_region_batch first, then search_sprites_by_text_batch if needed.");
                     sb.AppendLine("- Call preview_sprites_sheet and LOOK at the contact sheet before choosing a sprite.");
-                    sb.AppendLine("- When every slot has a path or an honest color fallback, call submit_ui_plan with summary, hierarchyNodes, spriteBindings, risks, and openQuestions.");
+                    sb.AppendLine("- When every slot has a path or an honest color fallback, call submit_ui_plan once. Keep human intent in summary, precise execution data in hierarchyNodes and spriteBindings.");
                     sb.AppendLine("- ResolveAssets is budgeted: after a few search/preview rounds, submit the plan. Missing sprites must be recorded as fallbacks, not searched forever.");
                     break;
                 case AgentPhase.Build:
@@ -592,15 +594,37 @@ namespace Indey.UIPrefabBuilder.Core
             sb.AppendLine();
         }
 
-        public void ApprovePlan(UIExecutionPlan edited)
+        public void ResetSession()
         {
-            if (_state != AgentState.WaitingPlanApproval) return;
-            var previous = PlanWorkingMemory.Current;
-            var plan = edited ?? previous;
-            if (plan == null) return;
-            var diff = plan.DiffAgainst(previous);
-            PlanWorkingMemory.Set(plan, locked: true);
-            InjectDirective("The user approved the plan and clicked Build. Manual edits:\n" + diff + "\nBuild exactly this locked plan.");
+            _cts?.Cancel();
+            ResetStepCounters();
+            _pendingMessage = null;
+            _lastToolDefinitions = null;
+            PrefabWorkflowContext.Begin(PrefabWorkflowMode.Auto, null, null);
+            TransitionTo(AgentState.Idle);
+        }
+
+        public void RestoreDraft(UIExecutionPlan plan, PrefabWorkflowMode mode, string applyTarget, string originalHierarchyPath, string scope)
+        {
+            if (plan == null || plan.locked || !string.IsNullOrEmpty(_history.ResumeBlockedReason)) return;
+            _cts = new CancellationTokenSource();
+            _designImageAssetPath = DesignImageContext.CurrentAssetPath;
+            PrefabWorkflowContext.Restore(mode, applyTarget, originalHierarchyPath);
+            TaskAssetScope = scope;
+            ReviewPlan = true;
+            _toolRegistry.BeginTask();
+            PlanWorkingMemory.Restore(plan);
+            SetPhase(AgentPhase.PlanApproval);
+            TransitionTo(AgentState.WaitingPlanApproval);
+        }
+
+        public void ApprovePlan(UIExecutionPlan lockedPlan)
+        {
+            if (_state != AgentState.WaitingPlanApproval || PlanWorkingMemory.Current?.locked != false) return;
+            if (lockedPlan?.locked != true || lockedPlan.Validate() != null || BlockResume()) return;
+            PlanWorkingMemory.Restore(lockedPlan);
+            _txManager.Begin("Build UI Plan");
+            InjectDirective("The user clicked Build. Use the approved plan in working memory, including any manual edits, instead of the earlier draft.");
             SetPhase(AgentPhase.Build);
             ConsoleLogger.Log("[Pipeline] User approved plan.");
             TransitionTo(AgentState.Thinking);
@@ -619,7 +643,7 @@ namespace Indey.UIPrefabBuilder.Core
         {
             if (_state != AgentState.WaitingPlanApproval) return;
             if (string.IsNullOrWhiteSpace(message)) return;
-            PlanWorkingMemory.Set(PlanWorkingMemory.Current, locked: false);
+            ReviewPlan = true;
             LogMessageAudit("user", _history.AddUser(message));
             InjectDirective("The user asked to revise the plan. Stay read-only. Update the plan and call submit_ui_plan again. User note: " + message);
             SetPhase(AgentPhase.ResolveAssets);
@@ -633,6 +657,11 @@ namespace Indey.UIPrefabBuilder.Core
             // ── Identity ──
             sb.AppendLine("You are **UIPrefabBuilder**, a Unity Editor AI agent specialized in UGUI and UI Prefab workflows.");
             sb.AppendLine("You think step-by-step, verify your work visually, and self-correct when issues are found.");
+            sb.AppendLine();
+            sb.AppendLine("## OUTPUT LANGUAGE");
+            sb.AppendLine($"Use {_settings.OutputLanguageName} for all user-facing prose, including replies, questions, progress updates, any visible thinking summaries and final reports, regardless of the input or conversation language.");
+            sb.AppendLine("This also applies to the Markdown brief in submit_ui_plan.summary and hierarchyNodes.notes.");
+            sb.AppendLine("Do not translate tool names, JSON keys, enum values, identifiers, paths or code. Preserve UI text from the request or mockup unless the user asks to translate it.");
             sb.AppendLine();
             AppendPrefabWorkflowPrompt(sb);
             AppendPipelinePrompt(sb);
@@ -654,6 +683,7 @@ namespace Indey.UIPrefabBuilder.Core
             }
 
             _history.SetSystemPrompt(sb.ToString());
+            _promptLanguage = _settings.OutputLanguage;
             ConsoleLogger.Log($"[Pipeline] systemPromptChars={sb.Length} phase={_phase}");
             RecalculateContextUsage();
         }
@@ -687,7 +717,8 @@ namespace Indey.UIPrefabBuilder.Core
                     sb.AppendLine("- A box that contains other measured parts is not a sprite. Match the parts, or a frame-edge box.");
                     sb.AppendLine("- Call preview_sprites_sheet and look at the numbered contact sheet before choosing.");
                     sb.AppendLine("- If nothing matches, record a color fallback in spriteBindings.missing=true.");
-                    sb.AppendLine("- Then submit_ui_plan with summary, hierarchyNodes, spriteBindings, plannedChanges, risks, openQuestions.");
+                    sb.AppendLine("- Write summary as a concise Markdown plan for a person to review and edit. Start with a descriptive heading. Explain the user's intended outcome, what will change and what must stay intact. Outline concrete steps by UI region, reuse decisions and observable acceptance checks.");
+                    sb.AppendLine("- Adapt the length to the task. Mention real ambiguities, assumptions and visible fallback effects only when relevant. Avoid templates, tool logs and repeating node data. For edits, describe only the affected subtree.");
                     sb.AppendLine("- Do not spend the whole task searching. After the preview budget, submit with fallbacks for anything still missing.");
                     break;
                 case AgentPhase.Build:
@@ -950,6 +981,8 @@ namespace Indey.UIPrefabBuilder.Core
             }
             _currentStep++;
 
+            if (_promptLanguage != _settings.OutputLanguage)
+                RebuildSystemPrompt();
             _llm.RefreshApiKey();
             var stepId = (_history.CurrentTaskId ?? "task") + "-s" + _currentStep;
             _history.SetStep(stepId);
@@ -1062,7 +1095,7 @@ namespace Indey.UIPrefabBuilder.Core
                         TransitionTo(AgentState.Thinking);
                         return;
                     }
-                    if (_phase == AgentPhase.ResolveAssets && PlanWorkingMemory.Current == null)
+                    if (_phase == AgentPhase.ResolveAssets)
                     {
                         _planningNudgeCount++;
                         InjectDirective(IsResolveBudgetExhausted()
@@ -1336,6 +1369,7 @@ namespace Indey.UIPrefabBuilder.Core
             bool advanceToResolve = false;
             bool advanceToVerify = false;
             bool advanceToBuild = false;
+            ToolCallInfo submittedPlan = null;
 
             foreach (var call in toolCalls)
             {
@@ -1355,9 +1389,11 @@ namespace Indey.UIPrefabBuilder.Core
                     stepHasSearchOnly = false;
                 }
 
-                OnToolCall?.Invoke(call.Name, call.Arguments, null);
+                if (call.Name != "submit_ui_plan")
+                    OnToolCall?.Invoke(call.Name, call.Arguments, null);
 
-                if (_phase != AgentPhase.Idle && !AgentPhaseTools.IsAllowed(_phase, call.Name))
+                if ((_phase != AgentPhase.Idle && !AgentPhaseTools.IsAllowed(_phase, call.Name))
+                    || (submittedPlan != null && call.Name == "submit_ui_plan"))
                 {
                     var blocked = new JObject
                     {
@@ -1758,6 +1794,7 @@ namespace Indey.UIPrefabBuilder.Core
                         var planObj = JObject.Parse(result);
                         if (planObj["success"]?.Value<bool>() == true && PlanWorkingMemory.Current != null)
                         {
+                            submittedPlan = call;
                             if (IsReadOnlyAnalysisRequest(_pendingMessage))
                             {
                                 PlanWorkingMemory.Set(PlanWorkingMemory.Current, locked: false);
@@ -1790,7 +1827,8 @@ namespace Indey.UIPrefabBuilder.Core
                 }
 
                 RecordToolResult(call, result);
-                OnToolCall?.Invoke(call.Name, call.Arguments, result);
+                if (call != submittedPlan)
+                    OnToolCall?.Invoke(call.Name, call.Arguments, result);
                 ReportToolResult(call.Name, result);
             }
 
@@ -1866,6 +1904,22 @@ namespace Indey.UIPrefabBuilder.Core
                 return;
             }
 
+            if (submittedPlan != null)
+            {
+                try
+                {
+                    OnPlanSubmitted?.Invoke(submittedPlan.Id, PlanWorkingMemory.Current, pauseForPlanApproval);
+                    // The authoritative, possibly edited version is pinned in working memory.
+                    // Don't send a second, stale copy in the assistant tool call.
+                    submittedPlan.Arguments = UIExecutionPlan.ArchivedArguments;
+                }
+                catch (Exception e)
+                {
+                    HandleError("Could not save UI plan: " + e.Message);
+                    return;
+                }
+            }
+
             if (pauseForPlanApproval)
             {
                 SetPhase(AgentPhase.PlanApproval);
@@ -1916,7 +1970,7 @@ namespace Indey.UIPrefabBuilder.Core
         private bool ShouldAbortUnresolvedPlan()
         {
             if (_phase != AgentPhase.ResolveAssets) return false;
-            if (PlanWorkingMemory.Current != null) return false;
+            if (IsReadOnlyAnalysisRequest(_pendingMessage)) return false;
             if (_resolveHardAtStep <= 0) return false;
             return _currentStep - _resolveHardAtStep >= ResolveSubmitGraceSteps;
         }

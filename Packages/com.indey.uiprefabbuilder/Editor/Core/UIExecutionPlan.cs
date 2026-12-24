@@ -9,6 +9,8 @@ namespace Indey.UIPrefabBuilder.Core
     [Serializable]
     public class UIExecutionPlan
     {
+        public const string ArchivedArguments = "{\"summary\":\"[Plan stored separately; use the current working memory.]\"}";
+
         public string summary = "";
         public string targetPrefabPath = "";
         public string workflowAction = "";
@@ -16,9 +18,6 @@ namespace Indey.UIPrefabBuilder.Core
         public List<string> referencePrefabs = new List<string>();
         public List<PlanHierarchyNode> hierarchyNodes = new List<PlanHierarchyNode>();
         public List<PlanSpriteBinding> spriteBindings = new List<PlanSpriteBinding>();
-        public List<string> plannedChanges = new List<string>();
-        public List<string> risks = new List<string>();
-        public List<string> openQuestions = new List<string>();
         public bool locked;
 
         public static UIExecutionPlan FromJson(string json)
@@ -26,19 +25,11 @@ namespace Indey.UIPrefabBuilder.Core
             if (string.IsNullOrWhiteSpace(json)) return null;
             try
             {
-                var plan = JsonConvert.DeserializeObject<UIExecutionPlan>(json);
-                return plan ?? new UIExecutionPlan();
+                return FromToken(JObject.Parse(json));
             }
-            catch
+            catch (JsonException)
             {
-                try
-                {
-                    return FromToken(JObject.Parse(json));
-                }
-                catch
-                {
-                    return null;
-                }
+                return null;
             }
         }
 
@@ -51,10 +42,17 @@ namespace Indey.UIPrefabBuilder.Core
             if (plan.spriteBindings == null) plan.spriteBindings = new List<PlanSpriteBinding>();
             if (plan.reusedSubPrefabs == null) plan.reusedSubPrefabs = new List<string>();
             if (plan.referencePrefabs == null) plan.referencePrefabs = new List<string>();
-            if (plan.plannedChanges == null) plan.plannedChanges = new List<string>();
-            if (plan.risks == null) plan.risks = new List<string>();
-            if (plan.openQuestions == null) plan.openQuestions = new List<string>();
+            // Older plans split the human-facing brief across several fixed lists.
+            AppendLegacySection(plan, obj["plannedChanges"], "Planned changes");
+            AppendLegacySection(plan, obj["risks"], "Risks");
+            AppendLegacySection(plan, obj["openQuestions"], "Open questions");
             return plan;
+        }
+
+        private static void AppendLegacySection(UIExecutionPlan plan, JToken items, string heading)
+        {
+            if (!(items is JArray list) || list.Count == 0) return;
+            plan.summary += "\n\n## " + heading + "\n- " + string.Join("\n- ", list);
         }
 
         public string ToJson(bool indented = false)
@@ -66,6 +64,8 @@ namespace Indey.UIPrefabBuilder.Core
         {
             if (hierarchyNodes == null || hierarchyNodes.Count == 0)
                 return "UIExecutionPlan is missing hierarchyNodes. Submit at least the root UI node.";
+            if (hierarchyNodes.Exists(n => n == null || string.IsNullOrWhiteSpace(n.name)))
+                return "Every UI node needs a name.";
             if (string.IsNullOrWhiteSpace(summary))
                 return "UIExecutionPlan is missing summary (requirement understanding).";
             return null;
@@ -90,32 +90,12 @@ namespace Indey.UIPrefabBuilder.Core
         public string BuildWorkingMemory()
         {
             var sb = new StringBuilder();
-            sb.AppendLine("[WORKING MEMORY — locked UI execution plan]");
-            sb.AppendLine("Follow this plan. Do not rebuild a different hierarchy or swap sprites the user already confirmed.");
-            sb.AppendLine(ToJson(true));
+            sb.AppendLine(locked ? "[WORKING MEMORY — locked UI execution plan]" : "[WORKING MEMORY — draft UI execution plan]");
+            sb.AppendLine(locked
+                ? "Follow the approved brief and its acceptance checks. Keep the confirmed hierarchy and sprites. If edits conflict, ask rather than guessing."
+                : "Revise this draft only. Preserve manual decisions unless the user changes them. Keep the brief and execution details consistent.");
+            sb.AppendLine(ToJson());
             return sb.ToString();
-        }
-
-        public string DiffAgainst(UIExecutionPlan previous)
-        {
-            if (previous == null) return "User confirmed the plan without a prior version.";
-            var sb = new StringBuilder();
-            if (!string.Equals(previous.targetPrefabPath, targetPrefabPath, StringComparison.OrdinalIgnoreCase))
-                sb.AppendLine($"targetPrefabPath: '{previous.targetPrefabPath}' -> '{targetPrefabPath}'");
-            int prevSprites = previous.spriteBindings?.Count ?? 0;
-            int nowSprites = spriteBindings?.Count ?? 0;
-            var max = Math.Max(prevSprites, nowSprites);
-            for (int i = 0; i < max; i++)
-            {
-                var a = i < prevSprites ? previous.spriteBindings[i] : null;
-                var b = i < nowSprites ? spriteBindings[i] : null;
-                var slot = b?.slot ?? a?.slot ?? ("#" + i);
-                var oldPath = a?.assetPath ?? "";
-                var newPath = b?.assetPath ?? "";
-                if (!string.Equals(oldPath, newPath, StringComparison.OrdinalIgnoreCase))
-                    sb.AppendLine($"sprite '{slot}': '{oldPath}' -> '{newPath}'");
-            }
-            return sb.Length == 0 ? "No manual plan edits." : sb.ToString().TrimEnd();
         }
     }
 

@@ -830,14 +830,14 @@ namespace Indey.UIPrefabBuilder.Skills
                 )),
 
             Def("submit_ui_plan",
-                "Submit the structured UI execution plan after structure analysis and sprite resolution. Required before any scene build. Include summary, targetPrefabPath, hierarchyNodes, spriteBindings, risks, and openQuestions.",
+                "Submit one human-readable plan with matching execution details before building. For modifications include only the affected subtree and necessary ancestors.",
                 Props(
-                    P("summary", "string", "Requirement understanding: purpose, resolution, interaction notes", true),
+                    P("summary", "string", "Markdown plan in the user's output language. Start with a short title, explain the intended result, ordered changes and how to verify them. Include tradeoffs, missing assets or questions only when relevant. Do not dump the node tree or JSON here.", true),
                     P("targetPrefabPath", "string", "Prefab path to create or modify", false),
                     P("workflowAction", "string", "new / modify / auto", false),
                     PArray("reusedSubPrefabs", "Reusable sub-prefab paths", false, new JObject { ["type"] = "string" }),
                     PArray("referencePrefabs", "Reference prefab paths", false, new JObject { ["type"] = "string" }),
-                    PArray("hierarchyNodes", "UI tree nodes", true, new JObject
+                    PArray("hierarchyNodes", "Named UI nodes in build order. Include at least the root.", true, new JObject
                     {
                         ["type"] = "object",
                         ["properties"] = new JObject
@@ -871,10 +871,7 @@ namespace Indey.UIPrefabBuilder.Skills
                             ["confidence"] = new JObject { ["type"] = "number" },
                             ["missing"] = new JObject { ["type"] = "boolean" }
                         }
-                    }),
-                    PArray("plannedChanges", "Expected scene/asset changes", false, new JObject { ["type"] = "string" }),
-                    PArray("risks", "Missing sprites, layout risks, assumptions", false, new JObject { ["type"] = "string" }),
-                    PArray("openQuestions", "Questions that need a user decision", false, new JObject { ["type"] = "string" })
+                    })
                 )),
 
             Def("get_ui_state_digest",

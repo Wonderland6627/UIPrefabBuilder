@@ -200,6 +200,9 @@ namespace Indey.UIPrefabBuilder.UI
 
             var settings = BuilderSettings.Get();
 
+            settings.OutputLanguage = (AgentLanguage)EditorGUILayout.EnumPopup(
+                new GUIContent("Output Language", "Language for replies, plans, and session titles. Thinking summaries depend on model support."),
+                settings.OutputLanguage);
             settings.RequestTimeoutSeconds = EditorGUILayout.IntField("Timeout (s)", settings.RequestTimeoutSeconds);
             settings.MaxAgentSteps = EditorGUILayout.IntField("Max Steps (0=\u221e)", settings.MaxAgentSteps);
             settings.MaxRetryCount = EditorGUILayout.IntField("Max Retries", settings.MaxRetryCount);

@@ -43,7 +43,10 @@ namespace Indey.UIPrefabBuilder.UI
         private PrefabWorkflowMode _workflowMode = PrefabWorkflowMode.Auto;
         private bool _reviewPlan;
         private string _taskAssetScope = "";
-        private readonly PlanReviewPanel _planReviewPanel = new PlanReviewPanel();
+        private PlanReviewPanel _planWindow;
+        private PlanCard _pendingPlan;
+        private PlanCard _buildingPlan;
+        private const float PlanCardHeight = 92f;
         private bool _changedAssetsExpanded = true;
         private Vector2 _changedAssetsScroll;
         private readonly List<SessionAssetChange> _orderedChangedAssets = new List<SessionAssetChange>();
@@ -116,6 +119,13 @@ namespace Indey.UIPrefabBuilder.UI
                 }
                 if (_turnTiming && !IsAgentRunning())
                     FreezeTurnTimer();
+                if (_buildingPlan != null && (s == AgentState.Completed || s == AgentState.Error || s == AgentState.Idle))
+                {
+                    _buildingPlan.Status = s == AgentState.Completed ? PlanCard.Completed
+                        : s == AgentState.Error ? PlanCard.Failed : PlanCard.Stopped;
+                    _buildingPlan = null;
+                    PersistSession();
+                }
                 _needsRepaint = true;
             };
             _agent.OnStreamToken += t =>
@@ -150,6 +160,7 @@ namespace Indey.UIPrefabBuilder.UI
             _agent.OnExecuted += r => { };
             _agent.OnToolCall += (name, args, result) => AcceptToolCall(name, args, result);
             _agent.OnDirective += text => AddDirectiveBubble(text);
+            _agent.OnPlanSubmitted += AddPlanCard;
 
             _sessions = new SessionManager();
             _sessions.SessionHistoryRestored += OnSessionHistoryRestored;
@@ -187,6 +198,7 @@ namespace Indey.UIPrefabBuilder.UI
             if (_sessions != null)
                 _sessions.SessionHistoryRestored -= OnSessionHistoryRestored;
             ConsoleLogger.OnLogAdded -= OnLogAdded;
+            if (_planWindow != null && _planWindow.TrySave()) _planWindow.Close();
             PersistSession();
             _agent?.Dispose();
         }
@@ -257,7 +269,7 @@ namespace Indey.UIPrefabBuilder.UI
             GUILayout.Label("UIPrefabBuilder", _headerStyle, GUILayout.Width(120));
             GUILayout.FlexibleSpace();
 
-            bool running = IsAgentRunning();
+            bool running = IsAgentRunning() || _visionSendPending;
             GUI.enabled = !running;
             if (GUILayout.Button("New Chat", EditorStyles.toolbarButton, GUILayout.Width(65)))
             {
@@ -308,7 +320,6 @@ namespace Indey.UIPrefabBuilder.UI
                 {
                     DrawChatArea();
                     DrawChangedAssets();
-                    DrawPlanReview();
                 }
 
                 DrawStatusBar();
@@ -481,6 +492,7 @@ namespace Indey.UIPrefabBuilder.UI
         private static float EstimateBubbleHeight(ChatBubble bubble, float width)
         {
             if (bubble == null) return 0f;
+            if (bubble.Type == BubbleType.Plan) return PlanCardHeight;
             int chars = (bubble.Content?.Length ?? 0) + (bubble.Note?.Length ?? 0);
             float textWidth = Mathf.Max(120f, width * (bubble.Type == BubbleType.User ? 0.55f : 0.78f));
             float lines = Mathf.Max(1f, chars / Mathf.Max(24f, textWidth / 7f));
@@ -522,8 +534,10 @@ namespace Indey.UIPrefabBuilder.UI
                 GUILayout.Label(title, EditorStyles.boldLabel);
                 GUILayout.Label(s.UpdatedAt.ToString("g"), EditorStyles.miniLabel);
                 EditorGUILayout.EndVertical();
-                if (GUILayout.Button("Load", EditorStyles.miniButton, GUILayout.Width(50)))
+                if (GUILayout.Button("Load", EditorStyles.miniButton, GUILayout.Width(50))
+                    && !IsAgentRunning() && !_visionSendPending && FlushPlanEdits())
                 {
+                    PersistSession();
                     _sessions.LoadSession(s.SessionId, _agent.History, _bubbles);
                     _agent.RecalculateContextUsage();
                     InvalidateBubbleLayouts();
@@ -540,6 +554,11 @@ namespace Indey.UIPrefabBuilder.UI
         private void DrawBubble(ChatBubble b, int bubbleIndex = -1)
         {
             if (b == null) return;
+            if (b.Type == BubbleType.Plan)
+            {
+                DrawPlanCard(b.Plan);
+                return;
+            }
             var cache = GetRenderCache(b);
             UpdateBubbleHeight(bubbleIndex, b);
             if (b.Type == BubbleType.Directive)
@@ -976,8 +995,8 @@ namespace Indey.UIPrefabBuilder.UI
             EditorGUILayout.BeginHorizontal();
             var state = _agent?.State ?? AgentState.Idle;
             bool isRunning = IsAgentRunning();
-            DrawWorkflowMode(isRunning);
-            DrawReviewPlanToggle(isRunning);
+            DrawWorkflowMode(isRunning || _pendingPlan != null);
+            DrawReviewPlanToggle(isRunning || _pendingPlan != null);
             GUILayout.FlexibleSpace();
             if (isRunning)
             {
@@ -996,12 +1015,12 @@ namespace Indey.UIPrefabBuilder.UI
                 if (GUILayout.Button("Confirm", EditorStyles.miniButton, GUILayout.Width(60))) _agent?.Confirm();
                 if (GUILayout.Button("Undo", EditorStyles.miniButton, GUILayout.Width(45))) _agent?.Rollback();
             }
-            if (state == AgentState.WaitingPlanApproval)
+            if (state == AgentState.WaitingPlanApproval && GUILayout.Button("Cancel Plan", EditorStyles.miniButton, GUILayout.Width(80))
+                && FlushPlanEdits())
             {
-                if (GUILayout.Button("Build", EditorStyles.miniButton, GUILayout.Width(50)))
-                    ApproveCurrentPlan();
-                if (GUILayout.Button("Cancel Plan", EditorStyles.miniButton, GUILayout.Width(80)))
-                    _agent?.CancelPlan();
+                ArchiveDraft();
+                _agent.CancelPlan();
+                PersistSession();
             }
             EditorGUILayout.EndHorizontal();
             EditorGUILayout.EndVertical();
@@ -1011,12 +1030,13 @@ namespace Indey.UIPrefabBuilder.UI
         {
             EditorGUI.BeginDisabledGroup(isRunning);
             GUILayout.Label("Mode", EditorStyles.miniLabel, GUILayout.Width(36));
+            var mode = (_pendingPlan ?? _buildingPlan)?.Mode ?? _workflowMode;
             var next = (PrefabWorkflowMode)GUILayout.Toolbar(
-                (int)_workflowMode,
+                (int)mode,
                 new[] { "Auto", "New", "Modify" },
                 EditorStyles.miniButton,
                 GUILayout.Width(168));
-            if (next != _workflowMode)
+            if (next != mode)
             {
                 _workflowMode = next;
                 EditorPrefs.SetInt(WorkflowModePref, (int)next);
@@ -1027,34 +1047,124 @@ namespace Indey.UIPrefabBuilder.UI
         private void DrawReviewPlanToggle(bool isRunning)
         {
             EditorGUI.BeginDisabledGroup(isRunning);
-            var next = GUILayout.Toggle(_reviewPlan, "Review Plan", EditorStyles.miniButton, GUILayout.Width(86));
-            if (next != _reviewPlan)
+            var review = isRunning ? _agent.ReviewPlan : _reviewPlan;
+            var next = GUILayout.Toggle(review, "Review Plan", EditorStyles.miniButton, GUILayout.Width(86));
+            if (next != review)
             {
                 _reviewPlan = next;
                 EditorPrefs.SetBool(ReviewPlanPref, next);
                 if (_agent != null) _agent.ReviewPlan = next;
             }
             EditorGUI.BeginChangeCheck();
-            _taskAssetScope = EditorGUILayout.TextField(_taskAssetScope ?? "", GUILayout.Width(120));
+            var scope = EditorGUILayout.TextField((isRunning ? _agent.TaskAssetScope : _taskAssetScope) ?? "", GUILayout.Width(120));
             if (EditorGUI.EndChangeCheck())
             {
+                _taskAssetScope = scope;
                 EditorPrefs.SetString(TaskScopePref, _taskAssetScope ?? "");
                 if (_agent != null) _agent.TaskAssetScope = _taskAssetScope;
             }
             EditorGUI.EndDisabledGroup();
         }
 
-        private void DrawPlanReview()
+        private void AddPlanCard(string callId, UIExecutionPlan plan, bool editable)
         {
-            if (_agent == null || _agent.State != AgentState.WaitingPlanApproval) return;
-            _planReviewPanel.Bind(PlanWorkingMemory.Current);
-            _planReviewPanel.Draw(ApproveCurrentPlan, () => _agent.CancelPlan());
+            CloseOpenDirective();
+            var card = PlanCard.Create(plan, _agent.History.CurrentTaskId, callId, editable);
+            _pendingPlan = editable ? card : null;
+            _buildingPlan = plan.locked ? card : null;
+            _bubbles.Add(ChatBubble.ForPlan(card));
+            InvalidateBubbleLayouts();
+            _chatScroll.y = float.MaxValue;
+            _needsRepaint = true;
+            PersistSession();
         }
 
-        private void ApproveCurrentPlan()
+        private bool CanEdit(PlanCard card)
         {
-            if (_agent == null) return;
-            _agent.ApprovePlan(_planReviewPanel.Draft ?? PlanWorkingMemory.Current);
+            return this != null && card != null && _pendingPlan == card && card.Status == PlanCard.Draft
+                && _agent?.State == AgentState.WaitingPlanApproval && PlanWorkingMemory.Current?.locked == false
+                && string.IsNullOrEmpty(_agent.History.ResumeBlockedReason);
+        }
+
+        private void DrawPlanCard(PlanCard card)
+        {
+            var area = GUILayoutUtility.GetRect(1, PlanCardHeight, GUILayout.ExpandWidth(true));
+            if (card == null) return;
+            var rect = new Rect(area.x + 4, area.y + 2, Mathf.Min(560, area.width - 12), PlanCardHeight - 8);
+            GUI.Box(rect, GUIContent.none, EditorStyles.helpBox);
+            var editable = CanEdit(card);
+            float x = rect.x + 12, width = rect.width - 24;
+            GUI.Label(new Rect(x, rect.y + 6, width, 20), "PLAN   ·   " + card.Status, EditorStyles.miniBoldLabel);
+            GUI.Label(new Rect(x, rect.y + 25, width, 20), new GUIContent(card.Title, card.Title), EditorStyles.boldLabel);
+            float y = rect.y + 52;
+            if (GUI.Button(new Rect(x, y, 64, 22), "View")) ViewPlan(card);
+            using (new EditorGUI.DisabledScope(!editable || _visionSendPending))
+            {
+                if (GUI.Button(new Rect(x + 70, y, 64, 22), "Build"))
+                {
+                    // Building inserts new messages. Finish the current IMGUI pass first.
+                    EditorApplication.delayCall += () => BuildPlan(card);
+                }
+            }
+            if (width > 240)
+                GUI.Label(new Rect(x + 144, y, width - 144, 22),
+                    editable ? "Edit in View or send a revision in chat." : "Read only", EditorStyles.miniLabel);
+        }
+
+        private void ViewPlan(PlanCard card)
+        {
+            if (_planWindow != null && _planWindow.IsShowing(card))
+            {
+                _planWindow.Focus();
+                return;
+            }
+            if (!FlushPlanEdits()) return;
+            try
+            {
+                if (_planWindow != null) _planWindow.Close();
+                _planWindow = PlanReviewPanel.Open(card, () => CanEdit(card), saved =>
+                {
+                    if (!CanEdit(card)) return;
+                    PlanWorkingMemory.Restore(saved);
+                    PersistSession();
+                    Repaint();
+                });
+            }
+            catch (Exception e)
+            {
+                EditorUtility.DisplayDialog("Cannot open plan", e.Message, "OK");
+            }
+        }
+
+        private bool FlushPlanEdits() => _planWindow == null || _planWindow.TrySave();
+
+        private void ArchiveDraft()
+        {
+            if (_pendingPlan == null) return;
+            _pendingPlan.Status = PlanCard.Archived;
+            _pendingPlan = null;
+            if (_planWindow != null) _planWindow.RefreshAccess();
+        }
+
+        private void BuildPlan(PlanCard card)
+        {
+            if (!CanEdit(card) || _visionSendPending || !FlushPlanEdits()) return;
+            UIExecutionPlan locked;
+            try
+            {
+                locked = card.StartBuild();
+            }
+            catch (Exception e)
+            {
+                EditorUtility.DisplayDialog("Cannot start build", e.Message, "OK");
+                return;
+            }
+            _pendingPlan = null;
+            _buildingPlan = card;
+            if (_planWindow != null && _planWindow.IsShowing(card)) _planWindow.RefreshAccess(locked);
+            _ignoreStream = false;
+            BeginTurnTimer();
+            _agent.ApprovePlan(locked);
         }
 
         private static PrefabWorkflowMode LoadWorkflowMode()
@@ -1223,8 +1333,38 @@ namespace Indey.UIPrefabBuilder.UI
 
         private void OnSessionHistoryRestored()
         {
-            _agent?.RecalculateContextUsage();
+            ResetPlanContext();
+            var card = _bubbles.FindLast(b => b.Plan != null)?.Plan;
+            if (card?.Status == PlanCard.Draft && card.TaskId == _agent.History.CurrentTaskId)
+            {
+                try
+                {
+                    var plan = card.Read();
+                    if (plan.locked) card.Status = PlanCard.Started;
+                    else if (string.IsNullOrEmpty(_agent.History.ResumeBlockedReason))
+                    {
+                        _agent.RestoreDraft(plan, card.Mode, card.ApplyTarget, card.SelectedHierarchyPath, card.AssetScope);
+                        _pendingPlan = card;
+                    }
+                }
+                catch (Exception e)
+                {
+                    _bubbles.Add(new ChatBubble { Type = BubbleType.Error, Content = "Cannot restore plan: " + e.Message });
+                }
+            }
+            _agent.RecalculateContextUsage();
+            _chatScroll.y = float.MaxValue;
             _needsRepaint = true;
+        }
+
+        private void ResetPlanContext()
+        {
+            _pendingPlan = null;
+            _buildingPlan = null;
+            if (_planWindow != null) _planWindow.Close();
+            _agent.ResetSession();
+            _agent.ReviewPlan = _reviewPlan;
+            _agent.TaskAssetScope = _taskAssetScope;
         }
 
         private void DrawContextUsageButton()
@@ -1289,6 +1429,7 @@ namespace Indey.UIPrefabBuilder.UI
 
             if (!hasText && !hasFiles) return;
             if (_visionSendPending) return;
+            if (!FlushPlanEdits()) return;
 
             var settings = BuilderSettings.Get();
 
@@ -1313,7 +1454,7 @@ namespace Indey.UIPrefabBuilder.UI
 
             var workflowMode = _workflowMode;
             var selected = Selection.activeGameObject;
-            if (_agent != null)
+            if (_agent != null && _pendingPlan == null)
             {
                 _agent.ReviewPlan = _reviewPlan;
                 _agent.TaskAssetScope = _taskAssetScope;
@@ -1374,6 +1515,7 @@ namespace Indey.UIPrefabBuilder.UI
             }
 
             ResetActivityClocks();
+            ArchiveDraft();
             AddBubble(BubbleType.User, displayText, null);
             _ignoreStream = false;
             _agent?.StartTask(text, workflowMode, selected);
@@ -1386,6 +1528,7 @@ namespace Indey.UIPrefabBuilder.UI
 
         private void BeginImageTask(string userText, List<string> files, string bubbleText, PrefabWorkflowMode mode, GameObject selected)
         {
+            ArchiveDraft();
             ResetActivityClocks();
             AddBubble(BubbleType.User, bubbleText, new List<string>(files));
             _ignoreStream = false;
@@ -1534,8 +1677,10 @@ namespace Indey.UIPrefabBuilder.UI
 
         private void NewChat()
         {
+            if (!FlushPlanEdits()) return;
             _titleRequestedSessionId = null;
             _sessions.SaveCurrentSession(_agent.History, SnapshotBubbles());
+            ResetPlanContext();
             _bubbles.Clear();
             InvalidateBubbleLayouts();
             SessionAssetChanges.Clear();
@@ -1551,6 +1696,8 @@ namespace Indey.UIPrefabBuilder.UI
 
         private void ClearChat()
         {
+            if (IsAgentRunning() || !FlushPlanEdits()) return;
+            ResetPlanContext();
             _bubbles.Clear();
             InvalidateBubbleLayouts();
             _agent?.History?.Clear();
@@ -2007,10 +2154,12 @@ namespace Indey.UIPrefabBuilder.UI
         #endregion
     }
 
-    public enum BubbleType { User, AI, AIStream, Thinking, Code, Result, Error, ToolCall, Directive }
+    public enum BubbleType { User, AI, AIStream, Thinking, Code, Result, Error, ToolCall, Directive, Plan }
 
     public class ChatBubble
     {
+        public PlanCard Plan;
+        public static ChatBubble ForPlan(PlanCard plan) => new ChatBubble { Type = BubbleType.Plan, Plan = plan };
         public BubbleType Type;
         public string Content;
         public string Title;

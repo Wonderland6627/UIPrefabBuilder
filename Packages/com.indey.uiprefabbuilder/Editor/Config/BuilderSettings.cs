@@ -4,6 +4,12 @@ using UnityEngine;
 
 namespace Indey.UIPrefabBuilder.Config
 {
+    public enum AgentLanguage
+    {
+        English = 0,
+        [InspectorName("中文")] SimplifiedChinese = 1
+    }
+
     [FilePath("UIPrefabBuilder/Settings.asset", FilePathAttribute.Location.PreferencesFolder)]
     public class BuilderSettings : ScriptableSingleton<BuilderSettings>
     {
@@ -14,6 +20,7 @@ namespace Indey.UIPrefabBuilder.Config
         [SerializeField] private int executeTimeoutSeconds = 5;
         [SerializeField] private bool autoExecute = true;
         [SerializeField] private int maxAgentSteps = 0;
+        [SerializeField] private AgentLanguage outputLanguage = AgentLanguage.English;
         [SerializeField] private bool enableReasoning = false;
         [SerializeField] private float temperature = -1f;
         [SerializeField] private int contextWindowTokens = 0;
@@ -34,6 +41,8 @@ namespace Indey.UIPrefabBuilder.Config
         public bool AutoExecute { get => autoExecute; set => autoExecute = value; }
         /// <summary>0 = unlimited (soft cap at 50 for safety)</summary>
         public int MaxAgentSteps { get => maxAgentSteps; set => maxAgentSteps = value; }
+        public AgentLanguage OutputLanguage { get => outputLanguage; set => outputLanguage = value; }
+        public string OutputLanguageName => outputLanguage == AgentLanguage.SimplifiedChinese ? "Simplified Chinese" : "English";
         public bool EnableReasoning { get => enableReasoning; set => enableReasoning = value; }
         /// <summary>-1 = not set (use model default)</summary>
         public float Temperature { get => temperature; set => temperature = value; }

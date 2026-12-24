@@ -59,6 +59,17 @@ namespace Indey.UIPrefabBuilder.Core
             ApplyTargetPath = !string.IsNullOrEmpty(ExplicitAssetPath) ? ExplicitAssetPath : SelectedAssetPath;
         }
 
+        public static void Restore(PrefabWorkflowMode mode, string applyTarget, string originalHierarchyPath)
+        {
+            // Never authorize the current selection or a model-proposed path on resume.
+            Begin(mode, null, null);
+            ApplyTargetPath = ExplicitAssetPath = Normalize(applyTarget);
+            if (!HasApplyTarget || string.IsNullOrEmpty(originalHierarchyPath)) return;
+            var original = GameObject.Find("/" + originalHierarchyPath);
+            if (original == null || !PathsMatch(PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(original), ApplyTargetPath)) return;
+            CaptureSelection(original);
+        }
+
         public static void SetPendingEdit(string path, string question)
         {
             PendingEditPath = Normalize(path);

@@ -101,7 +101,11 @@ namespace Indey.UIPrefabBuilder.Core
         public string CurrentStepId => _stepId;
         public string ResumeBlockedReason { get; private set; }
 
-        public void BeginTask(string taskId) => _taskId = taskId;
+        public void BeginTask(string taskId)
+        {
+            _taskId = taskId;
+            _messages.RemoveAll(message => message.WorkingMemory);
+        }
 
         public void SetStep(string stepId) => _stepId = stepId;
 

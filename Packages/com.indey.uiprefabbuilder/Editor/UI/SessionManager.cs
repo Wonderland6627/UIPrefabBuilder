@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using Indey.UIPrefabBuilder.Config;
 using Indey.UIPrefabBuilder.Core;
 using Indey.UIPrefabBuilder.Logging;
 using Newtonsoft.Json;
@@ -24,7 +25,7 @@ namespace Indey.UIPrefabBuilder.UI
         public bool TitleLocked;
         public DateTime CreatedAt;
         public DateTime UpdatedAt;
-        public int SchemaVersion = 3;
+        public int SchemaVersion = 4;
         /// <summary>Short index of the conversation. The full text stays in Messages.</summary>
         public List<SerializedOutline> Outline = new List<SerializedOutline>();
         public List<SerializedMessage> Messages = new List<SerializedMessage>();
@@ -32,7 +33,9 @@ namespace Indey.UIPrefabBuilder.UI
         public List<SerializedAssetChange> ChangedAssets = new List<SerializedAssetChange>();
         /// <summary>Measured mockup regions, so a resumed task can still check them.</summary>
         public SerializedDesignMeasurements DesignMeasurements;
-        /// <summary>Locked or in-review UI execution plan JSON.</summary>
+        public List<PlanCard> Plans = new List<PlanCard>();
+        // Read pre-v4 sessions. New sessions store only card references.
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
         public string ExecutionPlanJson;
     }
 
@@ -167,8 +170,9 @@ namespace Indey.UIPrefabBuilder.UI
 
         public const string PlaceholderTitle = "新会话";
 
-        public const string TitleSummarySystemPrompt =
-            "你是会话标题生成器。根据用户的第一条请求生成一个不超过20个字的标题，概括要做的界面或任务。使用与用户相同的语言。只输出标题本身，不要引号、序号、句号或解释。";
+        public static string TitleSummarySystemPrompt =>
+            $"Write a short session title in {BuilderSettings.Get().OutputLanguageName} summarizing the UI or task in the first request. " +
+            "Use at most 20 characters. Return only the title without quotes, numbering, trailing punctuation or explanation.";
 
         public string CurrentSessionId => _currentId;
 
@@ -205,7 +209,8 @@ namespace Indey.UIPrefabBuilder.UI
         {
             if (history == null || history.Count <= 1) return;
             var previous = ReadSession(_currentId, out var previousStem);
-            var messages = history.Messages.Select(ToSerializedMessage).ToList();
+            var plans = bubbles?.Where(b => b?.Plan != null).Select(b => b.Plan).ToList() ?? new List<PlanCard>();
+            var messages = history.Messages.Where(m => !m.WorkingMemory).Select(m => ToSerializedMessage(m, plans)).ToList();
             var title = ResolveSavedTitle(previous);
             var desired = ResolveUniqueStem(MakeStorageName(title, _currentId), _currentId);
             var session = new ChatSession
@@ -216,7 +221,7 @@ namespace Indey.UIPrefabBuilder.UI
                 StorageName = desired,
                 CreatedAt = previous?.CreatedAt ?? DateTime.Now,
                 UpdatedAt = previous?.UpdatedAt ?? DateTime.Now,
-                SchemaVersion = 3,
+                Plans = plans,
                 Outline = BuildOutline(messages),
                 Messages = messages,
                 Bubbles = SelectUnrebuiltBubbles(bubbles),
@@ -226,8 +231,7 @@ namespace Indey.UIPrefabBuilder.UI
                     Kind = a.Kind.ToString(),
                     Ticks = a.Ticks
                 }).ToList(),
-                DesignMeasurements = CaptureDesignMeasurements(),
-                ExecutionPlanJson = PlanWorkingMemory.Current != null ? PlanWorkingMemory.Current.ToJson() : null
+                DesignMeasurements = CaptureDesignMeasurements()
             };
             if (IsUnchanged(previous, previousStem, session, desired))
             {
@@ -266,38 +270,57 @@ namespace Indey.UIPrefabBuilder.UI
             {
                 var session = JsonConvert.DeserializeObject<ChatSession>(File.ReadAllText(path));
                 if (session == null) return;
-                history.Clear();
-                bubbles.Clear();
                 var restored = new List<ChatMessage>();
                 if (session.Messages != null)
                 {
                     foreach (var m in session.Messages)
+                    {
+                        if (m.Injected && m.Content?.Contains("[WORKING MEMORY — locked UI execution plan]") == true) continue;
                         restored.Add(FromSerializedMessage(m));
+                    }
                 }
+                var plans = session.Plans ?? new List<PlanCard>();
+                if (plans.Count == 0 && !string.IsNullOrWhiteSpace(session.ExecutionPlanJson))
+                {
+                    var legacy = UIExecutionPlan.FromJson(session.ExecutionPlanJson);
+                    if (legacy != null)
+                    {
+                        var submit = restored.LastOrDefault(m => m.ToolName == "submit_ui_plan");
+                        var card = PlanCard.Create(legacy, submit?.TaskId ?? restored.LastOrDefault()?.TaskId,
+                            submit?.ToolCallId, !legacy.locked && submit != null && restored.LastOrDefault() == submit);
+                        // Old sessions didn't persist the authorized prefab or selection.
+                        card.Mode = Enum.TryParse<PrefabWorkflowMode>(legacy.workflowAction, true, out var mode)
+                            ? mode : PrefabWorkflowMode.Auto;
+                        card.ApplyTarget = null;
+                        card.SelectedHierarchyPath = null;
+                        card.AssetScope = null;
+                        plans.Add(card);
+                    }
+                }
+                history.Clear();
+                bubbles.Clear();
                 history.RestoreMessages(restored);
                 if (restored.Exists(m => !string.IsNullOrEmpty(m.MessageId)))
                 {
-                    RebuildBubbles(restored, bubbles);
+                    RebuildBubbles(restored, bubbles, plans);
                     AppendStoredBubbles(session.Bubbles, bubbles);
                 }
-                else if (session.Bubbles != null)
+                else
                 {
-                    foreach (var b in session.Bubbles)
+                    foreach (var b in session.Bubbles ?? new List<SerializedBubble>())
                     {
                         if (Enum.TryParse<BubbleType>(b.Type, out var t))
                             bubbles.Add(new ChatBubble { Type = t, Content = b.Content });
                     }
+                    foreach (var plan in plans) bubbles.Add(ChatBubble.ForPlan(plan));
                 }
                 SessionAssetChanges.Replace(ReadAssetChanges(session));
                 _currentId = id;
                 EditorPrefs.SetString("UIPrefabBuilder_LastSession", id);
                 ConsoleLogger.SetSession(id, session.StorageName);
+                DesignImageContext.Clear();
                 SessionImageArchive.RestoreDesignContext(session.StorageName);
                 ApplyDesignMeasurements(session.DesignMeasurements);
-                if (!string.IsNullOrEmpty(session.ExecutionPlanJson))
-                    PlanWorkingMemory.Restore(UIExecutionPlan.FromJson(session.ExecutionPlanJson));
-                else
-                    PlanWorkingMemory.Reset();
                 SessionHistoryRestored?.Invoke();
             }
             catch (Exception e)
@@ -479,7 +502,7 @@ namespace Indey.UIPrefabBuilder.UI
                 .ToList();
         }
 
-        static void RebuildBubbles(List<ChatMessage> messages, List<ChatBubble> bubbles)
+        static void RebuildBubbles(List<ChatMessage> messages, List<ChatBubble> bubbles, List<PlanCard> plans)
         {
             var results = new Dictionary<string, ChatMessage>();
             foreach (var message in messages)
@@ -488,9 +511,23 @@ namespace Indey.UIPrefabBuilder.UI
                 results[message.ToolCallId] = message;
             }
 
+            // A phase fold can remove a submit call or even a whole turn. Keep those
+            // cards in order, immediately before the next surviving task/plan.
+            int nextPlan = 0;
+            var survivingTasks = new HashSet<string>(messages.Where(m => !m.Injected && m.Role != ChatRole.System).Select(m => m.TaskId));
+            var survivingSubmits = new HashSet<(string, string)>(messages.Where(m => m.ToolCalls != null)
+                .SelectMany(m => m.ToolCalls.Where(c => c.Name == "submit_ui_plan").Select(c => (m.TaskId, c.Id))));
+            string lastTask = null;
             foreach (var message in messages)
             {
                 if (message == null || message.Role == ChatRole.System || message.Role == ChatRole.Tool) continue;
+                if (!message.Injected && message.TaskId != lastTask)
+                {
+                    while (nextPlan < plans.Count && (plans[nextPlan].TaskId == lastTask ||
+                           !survivingTasks.Contains(plans[nextPlan].TaskId)))
+                        bubbles.Add(ChatBubble.ForPlan(plans[nextPlan++]));
+                    lastTask = message.TaskId;
+                }
                 if (message.Role == ChatRole.User)
                 {
                     var text = message.ArchiveContent ?? message.Content ?? "";
@@ -503,12 +540,26 @@ namespace Indey.UIPrefabBuilder.UI
                     continue;
                 }
 
+                // If the tool call was trimmed, show its plan before the remaining
+                // build output rather than after the final assistant reply.
+                while (nextPlan < plans.Count && plans[nextPlan].TaskId == message.TaskId
+                       && !survivingSubmits.Contains((message.TaskId, plans[nextPlan].CallId)))
+                    bubbles.Add(ChatBubble.ForPlan(plans[nextPlan++]));
                 if (!string.IsNullOrWhiteSpace(message.Thinking))
                     bubbles.Add(new ChatBubble { Type = BubbleType.Thinking, Content = message.Thinking, DurationSeconds = message.ThinkingSeconds });
                 if (message.ToolCalls != null)
                 {
                     foreach (var call in message.ToolCalls)
                     {
+                        if (call.Name == "submit_ui_plan")
+                        {
+                            int match = plans.FindIndex(nextPlan, p => p.TaskId == message.TaskId && p.CallId == call.Id);
+                            if (match >= 0)
+                            {
+                                while (nextPlan <= match) bubbles.Add(ChatBubble.ForPlan(plans[nextPlan++]));
+                                continue;
+                            }
+                        }
                         results.TryGetValue(call.Id ?? "", out var result);
                         var body = result?.ArchiveContent ?? result?.Content;
                         var presented = ToolCallPresenter.Present(call.Name, call.Arguments, body);
@@ -525,6 +576,7 @@ namespace Indey.UIPrefabBuilder.UI
                 if (!string.IsNullOrWhiteSpace(message.Content))
                     bubbles.Add(new ChatBubble { Type = BubbleType.AI, Content = message.ArchiveContent ?? message.Content, DurationSeconds = message.ContentSeconds });
             }
+            while (nextPlan < plans.Count) bubbles.Add(ChatBubble.ForPlan(plans[nextPlan++]));
         }
 
         static void AppendStoredBubbles(List<SerializedBubble> stored, List<ChatBubble> bubbles)
@@ -600,7 +652,7 @@ namespace Indey.UIPrefabBuilder.UI
             return false;
         }
 
-        static SerializedMessage ToSerializedMessage(ChatMessage message)
+        static SerializedMessage ToSerializedMessage(ChatMessage message, List<PlanCard> plans)
         {
             var full = message.ArchiveContent ?? message.Content ?? "";
             var model = message.Content ?? "";
@@ -632,7 +684,8 @@ namespace Indey.UIPrefabBuilder.UI
                 {
                     Id = call.Id,
                     Name = call.Name,
-                    Arguments = call.Arguments,
+                    Arguments = call.Name == "submit_ui_plan" && plans.Exists(p => p.TaskId == message.TaskId && p.CallId == call.Id)
+                        ? UIExecutionPlan.ArchivedArguments : call.Arguments,
                     ContinuityJson = call.ContinuityJson
                 }).ToList();
             }
@@ -666,6 +719,7 @@ namespace Indey.UIPrefabBuilder.UI
                 ContentSeconds = message.ContentSeconds,
                 ToolSeconds = message.ToolSeconds,
                 Injected = message.Injected,
+                PinImage = !message.Injected && message.ImageRefs?.Count > 0,
                 Timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
             };
             if (message.ToolCalls != null)
@@ -853,6 +907,10 @@ namespace Indey.UIPrefabBuilder.UI
             {
                 switch (b.Type)
                 {
+                    case BubbleType.Plan:
+                        if (b.Plan != null)
+                            sb.AppendLine($"### Plan · {b.Plan.Title} ({b.Plan.Status})\n\n[View plan]({new Uri(b.Plan.FilePath).AbsoluteUri})\n");
+                        break;
                     case BubbleType.User:
                         sb.AppendLine("## User");
                         sb.AppendLine(b.Content);
@@ -1004,7 +1062,7 @@ namespace Indey.UIPrefabBuilder.UI
             return sessionId;
         }
 
-        private static string MakeStorageName(string title, string sessionId)
+        internal static string MakeStorageName(string title, string sessionId)
         {
             var slug = SanitizeFileStem(string.IsNullOrWhiteSpace(title) ? "chat" : title);
             var shortId = string.IsNullOrEmpty(sessionId)

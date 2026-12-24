@@ -172,6 +172,9 @@ namespace Indey.UIPrefabBuilder.UI
 
         public string CurrentSessionId => _currentId;
 
+        /// <summary>Raised after a session file has been restored into MessageHistory.</summary>
+        public event Action SessionHistoryRestored;
+
         public SessionManager()
         {
             Directory.CreateDirectory(SessionDir);
@@ -295,6 +298,7 @@ namespace Indey.UIPrefabBuilder.UI
                     PlanWorkingMemory.Restore(UIExecutionPlan.FromJson(session.ExecutionPlanJson));
                 else
                     PlanWorkingMemory.Reset();
+                SessionHistoryRestored?.Invoke();
             }
             catch (Exception e)
             {
@@ -302,6 +306,16 @@ namespace Indey.UIPrefabBuilder.UI
                 ConsoleLogger.Warning(msg);
                 Debug.LogWarning(msg);
             }
+        }
+
+        /// <summary>
+        /// Last assistant <c>prompt_tokens</c> restored with the session, or 0 if the
+        /// provider never returned usage for that history.
+        /// </summary>
+        public static int LastRestoredPromptTokens(MessageHistory history)
+        {
+            int unused;
+            return ContextUsageTracker.FindLastPromptTokens(history != null ? history.Messages : null, out unused);
         }
 
         public List<ChatSession> ListSessions()

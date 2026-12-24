@@ -152,6 +152,7 @@ namespace Indey.UIPrefabBuilder.UI
             _agent.OnDirective += text => AddDirectiveBubble(text);
 
             _sessions = new SessionManager();
+            _sessions.SessionHistoryRestored += OnSessionHistoryRestored;
             _settingsPanel = new SettingsPanel();
             _consolePanel = new ConsolePanel();
             _projectConfigPanel = new ProjectConfigPanel();
@@ -165,6 +166,7 @@ namespace Indey.UIPrefabBuilder.UI
             }
             SessionAssetChanges.Changed += OnSessionAssetsChanged;
             _sessions.RestoreLastSession(_agent.History, _bubbles);
+            _agent.RecalculateContextUsage();
 
             _hSplitLeft = new SplitView("UIPrefabBuilder_HSplitLeft", SplitDirection.Horizontal, 220f, 150f, 400f);
             _hSplitRight = new SplitView("UIPrefabBuilder_HSplitRight", SplitDirection.Horizontal, 320f, 260f, 640f);
@@ -182,6 +184,8 @@ namespace Indey.UIPrefabBuilder.UI
         {
             EditorApplication.update -= Tick;
             SessionAssetChanges.Changed -= OnSessionAssetsChanged;
+            if (_sessions != null)
+                _sessions.SessionHistoryRestored -= OnSessionHistoryRestored;
             ConsoleLogger.OnLogAdded -= OnLogAdded;
             PersistSession();
             _agent?.Dispose();
@@ -521,6 +525,7 @@ namespace Indey.UIPrefabBuilder.UI
                 if (GUILayout.Button("Load", EditorStyles.miniButton, GUILayout.Width(50)))
                 {
                     _sessions.LoadSession(s.SessionId, _agent.History, _bubbles);
+                    _agent.RecalculateContextUsage();
                     InvalidateBubbleLayouts();
                     _showHistory = false;
                 }
@@ -1208,10 +1213,43 @@ namespace Indey.UIPrefabBuilder.UI
             if (_agent != null && _agent.Phase != AgentPhase.Idle)
                 GUILayout.Label(_agent.PipelineStatusLine, _statusLabel);
             GUILayout.Space(4);
+            DrawContextUsageButton();
+            GUILayout.Space(6);
             GUILayout.Label($"Msgs: {_agent?.History?.Count ?? 0}", _statusLabel);
             GUILayout.Space(4);
             if (GUILayout.Button("Clear", EditorStyles.miniButton, GUILayout.Width(42))) ClearChat();
             EditorGUILayout.EndHorizontal();
+        }
+
+        private void OnSessionHistoryRestored()
+        {
+            _agent?.RecalculateContextUsage();
+            _needsRepaint = true;
+        }
+
+        private void DrawContextUsageButton()
+        {
+            _agent?.RecalculateContextUsage();
+            var usage = _agent?.LatestContextUsage;
+            if (usage == null) return;
+
+            var prev = GUI.contentColor;
+            if (usage.FillRatio >= 0.9f)
+                GUI.contentColor = BuilderStyles.Error;
+            else if (usage.FillRatio >= 0.75f)
+                GUI.contentColor = BuilderStyles.Warning;
+
+            var label = usage.FormatCompact();
+            if (GUILayout.Button(new GUIContent(label, "Show context usage breakdown"), EditorStyles.miniButton))
+            {
+                var activator = GUILayoutUtility.GetLastRect();
+                PopupWindow.Show(activator, new ContextUsagePopup(() =>
+                {
+                    _agent?.RecalculateContextUsage();
+                    return _agent?.LatestContextUsage;
+                }));
+            }
+            GUI.contentColor = prev;
         }
         #endregion
 
@@ -1503,6 +1541,7 @@ namespace Indey.UIPrefabBuilder.UI
             SessionAssetChanges.Clear();
             _agent.History.Clear();
             _agent.Refresh();
+            _agent.RecalculateContextUsage();
             _sessions.NewSession();
             DesignImageContext.Clear();
             ResetTurnTimer();
@@ -1516,6 +1555,7 @@ namespace Indey.UIPrefabBuilder.UI
             InvalidateBubbleLayouts();
             _agent?.History?.Clear();
             _agent?.Refresh();
+            _agent?.RecalculateContextUsage();
             DesignImageContext.Clear();
             ResetTurnTimer();
             ResetActivityClocks();

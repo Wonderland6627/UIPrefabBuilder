@@ -97,6 +97,15 @@ namespace Indey.UIPrefabBuilder.UI
 
             settings.Temperature = EditorGUILayout.FloatField("Temperature (-1=default)", settings.Temperature);
 
+            var contextWindow = EditorGUILayout.IntField("Context Window (0 = Auto)", settings.ContextWindowTokens);
+            settings.ContextWindowTokens = contextWindow < 0 ? 0 : contextWindow;
+            var resolvedWindow = ContextUsageTracker.ResolveContextWindow(settings);
+            EditorGUILayout.HelpBox(
+                settings.ContextWindowTokens <= 0
+                    ? $"Auto: {resolvedWindow:N0} tokens for the current model."
+                    : $"Using {resolvedWindow:N0} tokens as the context limit.",
+                MessageType.None);
+
             EditorGUI.BeginDisabledGroup(_visionProbeInProgress);
             var wantVision = EditorGUILayout.Toggle("Supports Vision", settings.SupportsVision);
             EditorGUI.EndDisabledGroup();

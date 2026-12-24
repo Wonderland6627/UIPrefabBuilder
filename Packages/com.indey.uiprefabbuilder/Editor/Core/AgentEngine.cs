@@ -138,6 +138,8 @@ namespace Indey.UIPrefabBuilder.Core
         public ToolRegistry Tools => _toolRegistry;
         public string LatestCode { get; private set; } = "";
         public string LatestThinking { get; private set; } = "";
+        public ContextUsageSnapshot LatestContextUsage { get; private set; }
+        private JArray _lastToolDefinitions;
 
         public event Action<AgentState> OnStateChanged;
         public event Action<string> OnStreamToken;
@@ -155,12 +157,26 @@ namespace Indey.UIPrefabBuilder.Core
             _llm = new LLMClient(settings);
             _toolRegistry.Rebuild();
             RebuildSystemPrompt();
+            RecalculateContextUsage();
         }
 
         public void Refresh()
         {
             _toolRegistry.Rebuild();
+            _lastToolDefinitions = null;
             RebuildSystemPrompt();
+            RecalculateContextUsage();
+        }
+
+        /// <summary>
+        /// Rebuilds the live context-usage snapshot from the current history, last tool
+        /// definitions, and the newest assistant <c>prompt_tokens</c> when available.
+        /// </summary>
+        public void RecalculateContextUsage()
+        {
+            if (_lastToolDefinitions == null)
+                _lastToolDefinitions = _toolRegistry.DefinitionsFor(PrefabWorkflowContext.Mode);
+            LatestContextUsage = ContextUsageTracker.Build(_history.Messages, _lastToolDefinitions, _settings);
         }
 
         public void StartTask(string msg)
@@ -639,6 +655,7 @@ namespace Indey.UIPrefabBuilder.Core
 
             _history.SetSystemPrompt(sb.ToString());
             ConsoleLogger.Log($"[Pipeline] systemPromptChars={sb.Length} phase={_phase}");
+            RecalculateContextUsage();
         }
 
         private void AppendCoreRules(StringBuilder sb)
@@ -945,6 +962,8 @@ namespace Indey.UIPrefabBuilder.Core
                 _resolveHardAtStep = _currentStep;
             var restrict = IsResolveBudgetExhausted() ? AgentPhaseTools.ResolveAssetsSubmitOnly : null;
             var toolDefs = _toolRegistry.DefinitionsFor(PrefabWorkflowContext.Mode, _phase, restrict);
+            _lastToolDefinitions = toolDefs;
+            RecalculateContextUsage();
             _llm.ChatWithToolsAsync(
                 _history.Messages,
                 toolDefs,
@@ -982,6 +1001,7 @@ namespace Indey.UIPrefabBuilder.Core
             if (response.HasToolCalls)
             {
                 LogMessageAudit("assistant", _history.AddAssistantWithToolCalls(response));
+                RecalculateContextUsage();
 
                 TransitionTo(AgentState.CallingTool);
                 ExecuteToolCalls(response.ToolCalls);
@@ -996,6 +1016,7 @@ namespace Indey.UIPrefabBuilder.Core
                     else _consecutiveFixNudges++;
                     LogMessageAudit("assistant", _history.AddAssistant(response.Content, response));
                     InjectDirective(gateNudge);
+                    RecalculateContextUsage();
                     ConsoleLogger.Log($"[Agent] Visual gate ({(isProtocolNudge ? $"protocol {_protocolNudgeCount}/{MaxProtocolNudges}" : $"fix round {_verdictFixRounds}/{MaxVerdictFixRounds}")}): {gateNudge}");
                     TransitionTo(AgentState.Thinking);
                     return;
@@ -1011,12 +1032,14 @@ namespace Indey.UIPrefabBuilder.Core
                         "Your last message was EMPTY (no tool calls, no text). This is not a valid way to finish. " +
                         "If the task is NOT complete, continue with the next tool call now. " +
                         "If it IS complete, reply with a brief text summary of what you built and any known issues.");
+                    RecalculateContextUsage();
                     ConsoleLogger.Log($"[Agent] Empty response nudge #{_emptyResponseNudgeCount} (no tools, no content).");
                     TransitionTo(AgentState.Thinking);
                     return;
                 }
 
                 LogMessageAudit("assistant", _history.AddAssistant(response.Content, response));
+                RecalculateContextUsage();
 
                 // NOTE: We intentionally do NOT force the model to start building just because it
                 // searched first and then replied with text only. Not every task is a "build" task —
@@ -1296,6 +1319,7 @@ namespace Indey.UIPrefabBuilder.Core
                 stored?.StepId,
                 stored?.MessageId,
                 call.Id);
+            RecalculateContextUsage();
         }
 
         private void ExecuteToolCalls(List<ToolCallInfo> toolCalls)
@@ -1315,7 +1339,11 @@ namespace Indey.UIPrefabBuilder.Core
 
             foreach (var call in toolCalls)
             {
-                if (_cts.IsCancellationRequested) return;
+                if (_cts.IsCancellationRequested)
+                {
+                    RecalculateContextUsage();
+                    return;
+                }
 
                 if (IsBuildTool(call.Name))
                 {
@@ -1818,7 +1846,11 @@ namespace Indey.UIPrefabBuilder.Core
                 ConsoleLogger.Log($"[Agent] Injected vision user message with {pendingImageParts.Count} image(s).");
             }
 
-            if (_cts.IsCancellationRequested) return;
+            if (_cts.IsCancellationRequested)
+            {
+                RecalculateContextUsage();
+                return;
+            }
 
             if (pauseForPrefabEdit && PrefabWorkflowContext.HasPendingEdit)
             {
@@ -1829,6 +1861,7 @@ namespace Indey.UIPrefabBuilder.Core
                     OnComplete?.Invoke(question);
                 }
                 ConsoleLogger.Log("[Agent] Waiting for confirmation to edit " + PrefabWorkflowContext.PendingEditPath);
+                RecalculateContextUsage();
                 TransitionTo(AgentState.WaitingConfirmation);
                 return;
             }
@@ -1856,6 +1889,7 @@ namespace Indey.UIPrefabBuilder.Core
             }
 
             InjectSearchBudgetNudgeIfNeeded();
+            RecalculateContextUsage();
             TransitionTo(AgentState.Thinking);
         }
 

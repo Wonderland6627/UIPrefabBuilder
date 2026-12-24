@@ -16,6 +16,7 @@ namespace Indey.UIPrefabBuilder.Config
         [SerializeField] private int maxAgentSteps = 0;
         [SerializeField] private bool enableReasoning = false;
         [SerializeField] private float temperature = -1f;
+        [SerializeField] private int contextWindowTokens = 0;
         [SerializeField] private bool enableVisualVerification = true;
         [SerializeField] private bool visualVerificationAutoDisabled = false;
         [SerializeField] private bool supportsVision = false;
@@ -36,6 +37,8 @@ namespace Indey.UIPrefabBuilder.Config
         public bool EnableReasoning { get => enableReasoning; set => enableReasoning = value; }
         /// <summary>-1 = not set (use model default)</summary>
         public float Temperature { get => temperature; set => temperature = value; }
+        /// <summary>0 = infer from <see cref="ModelName"/>.</summary>
+        public int ContextWindowTokens { get => contextWindowTokens; set => contextWindowTokens = value; }
         public bool EnableVisualVerification { get => enableVisualVerification; set => enableVisualVerification = value; }
         public bool SupportsVision { get => supportsVision; set => supportsVision = value; }
 

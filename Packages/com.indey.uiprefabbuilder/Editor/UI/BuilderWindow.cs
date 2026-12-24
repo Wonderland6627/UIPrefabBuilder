@@ -1054,12 +1054,17 @@ namespace Indey.UIPrefabBuilder.UI
         {
             EditorGUI.BeginDisabledGroup(isRunning);
             var review = isRunning ? _agent.ReviewPlan : _reviewPlan;
-            var next = GUILayout.Toggle(review, "Review Plan", EditorStyles.miniButton, GUILayout.Width(86));
+            var next = GUILayout.Toggle(review, "Review Plan", GUILayout.Width(104));
             if (next != review)
             {
                 _reviewPlan = next;
                 EditorPrefs.SetBool(ReviewPlanPref, next);
                 if (_agent != null) _agent.ReviewPlan = next;
+            }
+            if (!next)
+            {
+                EditorGUI.EndDisabledGroup();
+                return;
             }
             EditorGUI.BeginChangeCheck();
             var scope = EditorGUILayout.TextField((isRunning ? _agent.TaskAssetScope : _taskAssetScope) ?? "", GUILayout.Width(120));
@@ -1070,6 +1075,10 @@ namespace Indey.UIPrefabBuilder.UI
                 if (_agent != null) _agent.TaskAssetScope = _taskAssetScope;
             }
             EditorGUI.EndDisabledGroup();
+            GUILayout.Button(new GUIContent("?",
+                "Task asset scope: optionally enter this task's module asset directory (e.g. Assets/Art/UI/Shop). " +
+                "Sprites in that directory are prioritized when matching. Leave empty to use the configured asset directories."),
+                EditorStyles.miniButton, GUILayout.Width(18), GUILayout.Height(EditorGUIUtility.singleLineHeight));
         }
 
         private void AddPlanCard(string callId, UIExecutionPlan plan, bool editable)

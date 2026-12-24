@@ -7,10 +7,12 @@ using UnityEngine.UI;
 
 namespace Indey.UIPrefabBuilder.UI
 {
-    public class ProjectConfigPanel
+    public class ProjectConfigPanel : IDisposable
     {
         private Vector2 _scroll;
         private bool _dirty;
+        private bool _editable = true;
+        private bool _clearFocusNextDraw;
 
         private bool _foldBasic = true;
         private bool _foldSprites = true;
@@ -39,9 +41,41 @@ namespace Indey.UIPrefabBuilder.UI
         private readonly Dictionary<int, CachedObject<Sprite>> _previewSpriteCache = new Dictionary<int, CachedObject<Sprite>>();
         private readonly Dictionary<string, float> _textHeightCache = new Dictionary<string, float>();
 
+        public ProjectConfigPanel()
+        {
+            Undo.undoRedoPerformed += OnUndoRedoPerformed;
+        }
+
+        public void Dispose()
+        {
+            Undo.undoRedoPerformed -= OnUndoRedoPerformed;
+        }
+
+        private void OnUndoRedoPerformed()
+        {
+            _clearFocusNextDraw = true;
+            _dirty = ProjectConfig.IsModifiedFromDisk();
+            ClearAssetCaches();
+            _repaint?.Invoke();
+        }
+
+        private void RecordUndo(string actionName)
+        {
+            ProjectConfig.RecordUndo(actionName);
+            _dirty = true;
+        }
+
         public void Draw(Rect rect, Action requestRepaint = null)
         {
+            if (_clearFocusNextDraw)
+            {
+                _clearFocusNextDraw = false;
+                GUI.FocusControl(null);
+                EditorGUIUtility.editingTextField = false;
+            }
+
             var config = ProjectConfig.Current;
+            _editable = ProjectConfig.HasConfigFile;
             _panelWidth = rect.width;
             _repaint = requestRepaint;
             _requestRepaint = false;
@@ -62,9 +96,19 @@ namespace Indey.UIPrefabBuilder.UI
             }
 
             GUILayout.BeginArea(rect);
-            DrawToolbar();
+            DrawToolbar(_editable);
             _scroll = EditorGUILayout.BeginScrollView(_scroll);
 
+            if (!_editable)
+            {
+                EditorGUILayout.HelpBox(
+                    "Project config file not found:\nProjectSettings/UIPrefabBuilderConfig.json\n" +
+                    "Editing is disabled. Create the file and click Refresh.",
+                    MessageType.Warning);
+                GUILayout.Space(BuilderStyles.SubGap);
+            }
+
+            EditorGUI.BeginDisabledGroup(!_editable);
             DrawBasicInfo(config);
             GUILayout.Space(BuilderStyles.SectionGap);
             DrawAssetDirectories(config);
@@ -78,6 +122,7 @@ namespace Indey.UIPrefabBuilder.UI
             DrawComponentOverrides(config);
             GUILayout.Space(BuilderStyles.SectionGap);
             DrawRules(config);
+            EditorGUI.EndDisabledGroup();
 
             EditorGUILayout.EndScrollView();
             GUILayout.EndArea();
@@ -86,50 +131,42 @@ namespace Indey.UIPrefabBuilder.UI
                 _repaint?.Invoke();
         }
 
-        private void DrawToolbar()
+        private void DrawToolbar(bool editable)
         {
             BuilderStyles.DrawPanelToolbar("Project Config", () =>
             {
-                if (_dirty)
+                if (editable && _dirty)
                     BuilderStyles.ColoredLabel("*", BuilderStyles.Dirty, BuilderStyles.PanelTitle, GUILayout.Width(8));
 
                 GUILayout.FlexibleSpace();
 
-                if (GUILayout.Button("Save", EditorStyles.toolbarButton, GUILayout.Width(38)))
+                if (GUILayout.Button("Refresh", EditorStyles.toolbarButton, GUILayout.Width(54)))
+                    RefreshFromDisk();
+
+                EditorGUI.BeginDisabledGroup(!editable);
+                if (GUILayout.Button("Save", EditorStyles.toolbarButton, GUILayout.Width(40)))
                 {
                     ProjectConfig.Save();
                     _dirty = false;
                     ClearAssetCaches();
                 }
-                if (GUILayout.Button("Export", EditorStyles.toolbarButton, GUILayout.Width(45)))
-                {
-                    var path = EditorUtility.SaveFilePanel("Export Project Config", "", "UIPrefabBuilderConfig.json", "json");
-                    if (!string.IsNullOrEmpty(path))
-                    {
-                        ProjectConfig.Export(path);
-                        EditorUtility.RevealInFinder(path);
-                    }
-                }
-                if (GUILayout.Button("Import", EditorStyles.toolbarButton, GUILayout.Width(48)))
-                {
-                    var path = EditorUtility.OpenFilePanel("Import Project Config", "", "json");
-                    if (!string.IsNullOrEmpty(path))
-                    {
-                        ProjectConfig.Import(path);
-                        _dirty = true;
-                        ClearAssetCaches();
-                    }
-                }
-                if (GUILayout.Button("Reset", EditorStyles.toolbarButton, GUILayout.Width(40)))
-                {
-                    if (EditorUtility.DisplayDialog("Reset Project Config", "Reset all project configuration to defaults?", "Reset", "Cancel"))
-                    {
-                        ProjectConfig.Reset();
-                        _dirty = true;
-                        ClearAssetCaches();
-                    }
-                }
+                EditorGUI.EndDisabledGroup();
             }, 85f);
+        }
+
+        private void RefreshFromDisk()
+        {
+            if (_dirty && !EditorUtility.DisplayDialog(
+                "Refresh Project Config",
+                "Discard unsaved changes and reload from ProjectSettings/UIPrefabBuilderConfig.json?",
+                "Refresh", "Cancel"))
+                return;
+
+            ProjectConfig.Reload();
+            _dirty = false;
+            _clearFocusNextDraw = true;
+            ClearAssetCaches();
+            _requestRepaint = true;
         }
 
         #region Basic Info
@@ -142,23 +179,33 @@ namespace Indey.UIPrefabBuilder.UI
             EditorGUILayout.BeginVertical(EditorStyles.helpBox);
             EditorGUI.BeginChangeCheck();
 
-            config.basicInfo.orientation = (BasicInfo.ScreenOrientation)EditorGUILayout.EnumPopup("Orientation", config.basicInfo.orientation);
+            var newOrientation = (BasicInfo.ScreenOrientation)EditorGUILayout.EnumPopup("Orientation", config.basicInfo.orientation);
 
             EditorGUILayout.BeginHorizontal();
             GUILayout.Label("Resolution", GUILayout.Width(EditorGUIUtility.labelWidth));
-            config.basicInfo.designWidth = EditorGUILayout.IntField(config.basicInfo.designWidth, GUILayout.Width(55));
+            var newWidth = EditorGUILayout.IntField(config.basicInfo.designWidth, GUILayout.Width(55));
             GUILayout.Label("x", GUILayout.Width(10));
-            config.basicInfo.designHeight = EditorGUILayout.IntField(config.basicInfo.designHeight, GUILayout.Width(55));
+            var newHeight = EditorGUILayout.IntField(config.basicInfo.designHeight, GUILayout.Width(55));
             EditorGUILayout.EndHorizontal();
 
-            config.basicInfo.screenMatchMode = (BasicInfo.CanvasMatchMode)EditorGUILayout.EnumPopup("Screen Match Mode", config.basicInfo.screenMatchMode);
-            if (config.basicInfo.screenMatchMode == BasicInfo.CanvasMatchMode.MatchWidthOrHeight)
-                config.basicInfo.canvasMatchMode = EditorGUILayout.Slider("Match W/H", config.basicInfo.canvasMatchMode, 0f, 1f);
+            var newMatchMode = (BasicInfo.CanvasMatchMode)EditorGUILayout.EnumPopup("Screen Match Mode", config.basicInfo.screenMatchMode);
+            var newCanvasMatch = config.basicInfo.canvasMatchMode;
+            if (newMatchMode == BasicInfo.CanvasMatchMode.MatchWidthOrHeight)
+                newCanvasMatch = EditorGUILayout.Slider("Match W/H", config.basicInfo.canvasMatchMode, 0f, 1f);
 
             GUILayout.Label("Notes", EditorStyles.miniLabel);
-            config.basicInfo.projectNotes = DrawWrappedTextArea(config.basicInfo.projectNotes, 48f);
+            var newNotes = DrawWrappedTextArea(config.basicInfo.projectNotes, 48f);
 
-            if (EditorGUI.EndChangeCheck()) _dirty = true;
+            if (EditorGUI.EndChangeCheck())
+            {
+                RecordUndo("Edit Basic Info");
+                config.basicInfo.orientation = newOrientation;
+                config.basicInfo.designWidth = newWidth;
+                config.basicInfo.designHeight = newHeight;
+                config.basicInfo.screenMatchMode = newMatchMode;
+                config.basicInfo.canvasMatchMode = newCanvasMatch;
+                config.basicInfo.projectNotes = newNotes;
+            }
             EditorGUILayout.EndVertical();
         }
 
@@ -176,7 +223,6 @@ namespace Indey.UIPrefabBuilder.UI
             EditorGUILayout.HelpBox(
                 "These directories are used for asset indexing and are searched first when matching sprites.",
                 MessageType.Info);
-            EditorGUI.BeginChangeCheck();
 
             int remove = -1;
             for (int i = 0; i < config.assetDirectories.Count; i++)
@@ -189,24 +235,38 @@ namespace Indey.UIPrefabBuilder.UI
                 }
 
                 EditorGUILayout.BeginHorizontal();
-                entry.path = EditorGUILayout.TextField(entry.path ?? "");
+                EditorGUI.BeginChangeCheck();
+                var newPath = EditorGUILayout.TextField(entry.path ?? "");
                 if (GUILayout.Button("...", EditorStyles.miniButton, GUILayout.Width(24)))
                 {
                     var selected = EditorUtility.OpenFolderPanel("Select Asset Directory", "Assets", "");
                     if (!string.IsNullOrEmpty(selected))
-                        entry.path = ToRelativeAssetPath(selected);
+                    {
+                        var relative = ToRelativeAssetPath(selected);
+                        if (!string.Equals(relative, entry.path, StringComparison.Ordinal))
+                        {
+                            RecordUndo("Select Asset Directory");
+                            entry.path = relative;
+                            newPath = relative;
+                        }
+                    }
                 }
-                entry.role = (AssetDirectoryRole)EditorGUILayout.EnumPopup(entry.role, GUILayout.Width(90));
+                var newRole = (AssetDirectoryRole)EditorGUILayout.EnumPopup(entry.role, GUILayout.Width(90));
+                if (EditorGUI.EndChangeCheck() && (newPath != (entry.path ?? "") || newRole != entry.role))
+                {
+                    RecordUndo("Edit Asset Directory");
+                    entry.path = newPath;
+                    entry.role = newRole;
+                }
                 if (GUILayout.Button("\u00d7", EditorStyles.miniButton, GUILayout.Width(20)))
                     remove = i;
                 EditorGUILayout.EndHorizontal();
             }
 
-            if (EditorGUI.EndChangeCheck()) _dirty = true;
             if (remove >= 0)
             {
+                RecordUndo("Remove Asset Directory");
                 config.assetDirectories.RemoveAt(remove);
-                _dirty = true;
             }
 
             EditorGUILayout.BeginHorizontal();
@@ -220,12 +280,12 @@ namespace Indey.UIPrefabBuilder.UI
                     if (!config.assetDirectories.Exists(e =>
                             e != null && string.Equals(e.path, relative, StringComparison.OrdinalIgnoreCase)))
                     {
+                        RecordUndo("Add Asset Directory");
                         config.assetDirectories.Add(new AssetDirectoryEntry
                         {
                             path = relative,
                             role = AssetDirectoryRole.General
                         });
-                        _dirty = true;
                     }
                 }
             }
@@ -241,8 +301,8 @@ namespace Indey.UIPrefabBuilder.UI
                     {
                         if (GUILayout.Button(new GUIContent("+ Add", "Add a reference prefab"), EditorStyles.miniButton, GUILayout.Width(58)))
                         {
+                            RecordUndo("Add Reference Prefab");
                             config.referencePrefabs.Add("");
-                            _dirty = true;
                         }
                     }))
                 return;
@@ -255,8 +315,8 @@ namespace Indey.UIPrefabBuilder.UI
                 var picked = (GameObject)EditorGUILayout.ObjectField(current, typeof(GameObject), false);
                 if (picked != current)
                 {
+                    RecordUndo("Set Reference Prefab");
                     config.referencePrefabs[i] = picked != null ? AssetDatabase.GetAssetPath(picked) : "";
-                    _dirty = true;
                 }
                 if (GUILayout.Button("x", EditorStyles.miniButton, GUILayout.Width(20)))
                     remove = i;
@@ -264,8 +324,8 @@ namespace Indey.UIPrefabBuilder.UI
             }
             if (remove >= 0)
             {
+                RecordUndo("Remove Reference Prefab");
                 config.referencePrefabs.RemoveAt(remove);
-                _dirty = true;
             }
         }
 
@@ -322,16 +382,17 @@ namespace Indey.UIPrefabBuilder.UI
                 ref hovered,
                 SpriteBarHover,
                 _dragSprites.Count > 0,
-                () => { list.Add(new SpriteEntry()); ClearAssetCaches(); },
+                () =>
+                {
+                    RecordUndo("Add Sprite Mapping");
+                    list.Add(new SpriteEntry());
+                    ClearAssetCaches();
+                },
                 () => AddDraggedSprites(list));
 
             CommitMappingHover(ref _spriteDragHover, hovered);
             if (removeIndex >= 0)
-            {
-                list.RemoveAt(removeIndex);
-                _dirty = true;
-                ClearAssetCaches();
-            }
+                RemoveSpriteAt(list, removeIndex);
             if (addAtTop)
                 InsertBlankSprite(list, 0);
         }
@@ -340,7 +401,6 @@ namespace Indey.UIPrefabBuilder.UI
             ref int hovered, ref bool dropped, ref int removeIndex)
         {
             EditorGUILayout.BeginVertical(CardStyle);
-            EditorGUI.BeginChangeCheck();
 
             EditorGUILayout.BeginHorizontal();
             var previewRect = GUILayoutUtility.GetRect(PreviewSize, PreviewSize,
@@ -349,7 +409,7 @@ namespace Indey.UIPrefabBuilder.UI
 
             EditorGUILayout.BeginVertical();
             EditorGUILayout.BeginHorizontal();
-            entry.role = HintTextField(entry.role, "Role", "sprite-role-" + index, RoleFieldStyle);
+            var newRole = HintTextField(entry.role, "Role", "sprite-role-" + index, RoleFieldStyle);
             if (DrawRemoveButton("Remove"))
                 removeIndex = index;
             EditorGUILayout.EndHorizontal();
@@ -358,12 +418,14 @@ namespace Indey.UIPrefabBuilder.UI
             var picked = (Sprite)EditorGUILayout.ObjectField(sprite, typeof(Sprite), false);
             if (picked != sprite)
             {
+                RecordUndo("Assign Sprite Mapping");
                 AssignSprite(entry, picked, fillRole: true);
+                newRole = entry.role ?? "";
                 _spriteCache.Remove(entry.assetPath ?? "");
                 sprite = LoadSprite(entry.assetPath);
             }
 
-            entry.description = HintTextField(entry.description, "Description", "sprite-desc-" + index, null);
+            var newDesc = HintTextField(entry.description, "Description", "sprite-desc-" + index, null);
             EditorGUILayout.EndVertical();
             EditorGUILayout.EndHorizontal();
             bool missing = sprite == null && !string.IsNullOrEmpty(entry.assetPath);
@@ -373,7 +435,7 @@ namespace Indey.UIPrefabBuilder.UI
             var prevBg = GUI.backgroundColor;
             if (warnSlice)
                 GUI.backgroundColor = new Color(1f, 0.75f, 0.4f);
-            entry.imageType = DrawImageTypePopup(entry.imageType);
+            var newImageType = DrawImageTypePopup(entry.imageType);
             GUI.backgroundColor = prevBg;
 
             var spriteMeta = string.IsNullOrEmpty(entry.assetPath)
@@ -387,8 +449,16 @@ namespace Indey.UIPrefabBuilder.UI
             var spriteMetaStyle = string.IsNullOrEmpty(entry.assetPath)
                 ? DropHintStyle
                 : (missing ? MissingPathStyle : PathStyle);
-            if (EditorGUI.EndChangeCheck())
-                _dirty = true;
+
+            if (newRole != (entry.role ?? "")
+                || newDesc != (entry.description ?? "")
+                || newImageType != entry.imageType)
+            {
+                RecordUndo("Edit Sprite Mapping");
+                entry.role = newRole;
+                entry.description = newDesc;
+                entry.imageType = newImageType;
+            }
 
             if (DrawClippedButton(spriteMeta, spriteTip, spriteMetaStyle, sprite != null))
                 PingObject(sprite);
@@ -468,16 +538,17 @@ namespace Indey.UIPrefabBuilder.UI
                 ref hovered,
                 PrefabBarHover,
                 _dragPrefabs.Count > 0,
-                () => { list.Add(new PrefabEntry()); ClearAssetCaches(); },
+                () =>
+                {
+                    RecordUndo("Add Prefab Mapping");
+                    list.Add(new PrefabEntry());
+                    ClearAssetCaches();
+                },
                 () => AddDraggedPrefabs(list));
 
             CommitMappingHover(ref _prefabDragHover, hovered);
             if (removeIndex >= 0)
-            {
-                list.RemoveAt(removeIndex);
-                _dirty = true;
-                ClearAssetCaches();
-            }
+                RemovePrefabAt(list, removeIndex);
             if (addAtTop)
                 InsertBlankPrefab(list, 0);
         }
@@ -486,7 +557,6 @@ namespace Indey.UIPrefabBuilder.UI
             ref int hovered, ref bool dropped, ref int removeIndex)
         {
             EditorGUILayout.BeginVertical(CardStyle);
-            EditorGUI.BeginChangeCheck();
 
             EditorGUILayout.BeginHorizontal();
             var previewRect = GUILayoutUtility.GetRect(PreviewSize, PreviewSize,
@@ -495,21 +565,23 @@ namespace Indey.UIPrefabBuilder.UI
 
             EditorGUILayout.BeginVertical();
             EditorGUILayout.BeginHorizontal();
-            entry.role = HintTextField(entry.role, "Role", "prefab-role-" + index, RoleFieldStyle);
+            var newRole = HintTextField(entry.role, "Role", "prefab-role-" + index, RoleFieldStyle);
             if (DrawRemoveButton("Remove"))
                 removeIndex = index;
             EditorGUILayout.EndHorizontal();
 
             var prefab = LoadPrefab(entry.prefabPath);
             var picked = (GameObject)EditorGUILayout.ObjectField(prefab, typeof(GameObject), false);
-            if (picked != prefab)
+            if (picked != prefab && (picked == null || AsPrefabAsset(picked) != null))
             {
+                RecordUndo("Assign Prefab Mapping");
                 AssignPrefab(entry, picked, fillRole: true);
+                newRole = entry.role ?? "";
                 _prefabCache.Remove(entry.prefabPath ?? "");
                 prefab = LoadPrefab(entry.prefabPath);
             }
 
-            entry.description = HintTextField(entry.description, "Description", "prefab-desc-" + index, null);
+            var newDesc = HintTextField(entry.description, "Description", "prefab-desc-" + index, null);
             EditorGUILayout.EndVertical();
             EditorGUILayout.EndHorizontal();
             bool missing = prefab == null && !string.IsNullOrEmpty(entry.prefabPath);
@@ -536,8 +608,12 @@ namespace Indey.UIPrefabBuilder.UI
                 prefabTip = string.IsNullOrEmpty(summary) ? entry.prefabPath : summary + "\n" + entry.prefabPath;
                 prefabMetaStyle = PathStyle;
             }
-            if (EditorGUI.EndChangeCheck())
-                _dirty = true;
+            if (newRole != (entry.role ?? "") || newDesc != (entry.description ?? ""))
+            {
+                RecordUndo("Edit Prefab Mapping");
+                entry.role = newRole;
+                entry.description = newDesc;
+            }
 
             if (DrawClippedButton(prefabMeta, prefabTip, prefabMetaStyle, prefab != null))
                 PingObject(prefab);
@@ -576,12 +652,19 @@ namespace Indey.UIPrefabBuilder.UI
             EditorGUILayout.BeginVertical(EditorStyles.helpBox);
             EditorGUI.BeginChangeCheck();
 
-            ov.textComponent = EditorGUILayout.TextField("Text", ov.textComponent);
-            ov.buttonComponent = EditorGUILayout.TextField("Button", ov.buttonComponent);
-            ov.imageComponent = EditorGUILayout.TextField("Image", ov.imageComponent);
-            ov.inputFieldComponent = EditorGUILayout.TextField("InputField", ov.inputFieldComponent);
+            var newText = EditorGUILayout.TextField("Text", ov.textComponent);
+            var newButton = EditorGUILayout.TextField("Button", ov.buttonComponent);
+            var newImage = EditorGUILayout.TextField("Image", ov.imageComponent);
+            var newInput = EditorGUILayout.TextField("InputField", ov.inputFieldComponent);
 
-            if (EditorGUI.EndChangeCheck()) _dirty = true;
+            if (EditorGUI.EndChangeCheck())
+            {
+                RecordUndo("Edit Component Overrides");
+                ov.textComponent = newText;
+                ov.buttonComponent = newButton;
+                ov.imageComponent = newImage;
+                ov.inputFieldComponent = newInput;
+            }
 
             GUILayout.Space(BuilderStyles.SubGap);
             EditorGUILayout.BeginHorizontal();
@@ -589,8 +672,8 @@ namespace Indey.UIPrefabBuilder.UI
             GUILayout.FlexibleSpace();
             if (GUILayout.Button("+", EditorStyles.miniButton, GUILayout.Width(BuilderStyles.AddIconWidth)))
             {
+                RecordUndo("Add Custom Component");
                 ov.customComponents.Add(new CustomComponentEntry());
-                _dirty = true;
             }
             EditorGUILayout.EndHorizontal();
 
@@ -601,11 +684,17 @@ namespace Indey.UIPrefabBuilder.UI
                 EditorGUILayout.BeginVertical(EditorStyles.helpBox);
                 EditorGUI.BeginChangeCheck();
 
-                c.role = EditorGUILayout.TextField("Role", c.role);
-                c.typeName = EditorGUILayout.TextField("Type", c.typeName);
-                c.description = EditorGUILayout.TextField("Desc", c.description);
+                var newRole = EditorGUILayout.TextField("Role", c.role);
+                var newType = EditorGUILayout.TextField("Type", c.typeName);
+                var newDesc = EditorGUILayout.TextField("Desc", c.description);
 
-                if (EditorGUI.EndChangeCheck()) _dirty = true;
+                if (EditorGUI.EndChangeCheck())
+                {
+                    RecordUndo("Edit Custom Component");
+                    c.role = newRole;
+                    c.typeName = newType;
+                    c.description = newDesc;
+                }
 
                 EditorGUILayout.BeginHorizontal();
                 GUILayout.FlexibleSpace();
@@ -615,7 +704,11 @@ namespace Indey.UIPrefabBuilder.UI
                 EditorGUILayout.EndVertical();
             }
 
-            if (removeIndex >= 0) { ov.customComponents.RemoveAt(removeIndex); _dirty = true; }
+            if (removeIndex >= 0)
+            {
+                RecordUndo("Remove Custom Component");
+                ov.customComponents.RemoveAt(removeIndex);
+            }
             EditorGUILayout.EndVertical();
         }
 
@@ -631,8 +724,8 @@ namespace Indey.UIPrefabBuilder.UI
                     {
                         if (GUILayout.Button("+", EditorStyles.miniButton, GUILayout.Width(BuilderStyles.AddIconWidth)))
                         {
+                            RecordUndo("Add Project Rule");
                             config.rules.Add("");
-                            _dirty = true;
                         }
                     }))
                 return;
@@ -650,7 +743,7 @@ namespace Indey.UIPrefabBuilder.UI
                 EditorGUILayout.BeginVertical(EditorStyles.helpBox);
                 EditorGUI.BeginChangeCheck();
 
-                config.rules[i] = DrawWrappedTextArea(config.rules[i], 48f);
+                var newRule = DrawWrappedTextArea(config.rules[i], 48f);
 
                 EditorGUILayout.BeginHorizontal();
                 GUILayout.FlexibleSpace();
@@ -658,14 +751,18 @@ namespace Indey.UIPrefabBuilder.UI
                     removeIndex = i;
                 EditorGUILayout.EndHorizontal();
 
-                if (EditorGUI.EndChangeCheck()) _dirty = true;
+                if (EditorGUI.EndChangeCheck())
+                {
+                    RecordUndo("Edit Project Rule");
+                    config.rules[i] = newRule;
+                }
                 EditorGUILayout.EndVertical();
             }
 
             if (removeIndex >= 0)
             {
+                RecordUndo("Remove Project Rule");
                 config.rules.RemoveAt(removeIndex);
-                _dirty = true;
             }
         }
 
@@ -801,10 +898,7 @@ namespace Indey.UIPrefabBuilder.UI
 
             var btnRect = new Rect(rect.x + 4f, rect.y + Mathf.Max(3f, (height - 18f) * 0.5f), 52f, 18f);
             if (GUI.Button(btnRect, buttonLabel, EditorStyles.miniButton))
-            {
                 onAdd?.Invoke();
-                _dirty = true;
-            }
 
             var hintRect = new Rect(btnRect.xMax + 8f, rect.y, Mathf.Max(0f, rect.width - btnRect.width - 16f), rect.height);
             GUI.Label(hintRect, hot ? hotHint : hint, DropHintStyle);
@@ -828,6 +922,8 @@ namespace Indey.UIPrefabBuilder.UI
 
         private DropAction PollDrop(Rect rect, bool accept)
         {
+            if (!_editable)
+                return DropAction.None;
             var evt = Event.current;
             if (evt.type != EventType.DragUpdated && evt.type != EventType.DragPerform)
                 return DropAction.None;
@@ -1036,14 +1132,22 @@ namespace Indey.UIPrefabBuilder.UI
                 menu.AddDisabledItem(new GUIContent("Locate"));
             }
 
-            menu.AddItem(new GUIContent("Remove"), false, () =>
+            if (!_editable)
             {
-                EditorApplication.delayCall += () =>
+                menu.AddDisabledItem(new GUIContent("Remove"));
+            }
+            else
+            {
+                menu.AddItem(new GUIContent("Remove"), false, () =>
                 {
-                    remove?.Invoke();
-                    _repaint?.Invoke();
-                };
-            });
+                    EditorApplication.delayCall += () =>
+                    {
+                        if (!_editable) return;
+                        remove?.Invoke();
+                        _repaint?.Invoke();
+                    };
+                });
+            }
             menu.ShowAsContext();
             Event.current.Use();
         }
@@ -1258,15 +1362,15 @@ namespace Indey.UIPrefabBuilder.UI
 
         private void InsertBlankSprite(List<SpriteEntry> list, int index)
         {
+            RecordUndo("Add Sprite Mapping");
             list.Insert(index, new SpriteEntry());
-            _dirty = true;
             ClearAssetCaches();
         }
 
         private void InsertBlankPrefab(List<PrefabEntry> list, int index)
         {
+            RecordUndo("Add Prefab Mapping");
             list.Insert(index, new PrefabEntry());
-            _dirty = true;
             ClearAssetCaches();
         }
 
@@ -1274,8 +1378,8 @@ namespace Indey.UIPrefabBuilder.UI
         {
             if (index < 0 || index >= list.Count)
                 return;
+            RecordUndo("Remove Sprite Mapping");
             list.RemoveAt(index);
-            _dirty = true;
             ClearAssetCaches();
         }
 
@@ -1283,44 +1387,54 @@ namespace Indey.UIPrefabBuilder.UI
         {
             if (index < 0 || index >= list.Count)
                 return;
+            RecordUndo("Remove Prefab Mapping");
             list.RemoveAt(index);
-            _dirty = true;
             ClearAssetCaches();
         }
 
         private void AddDraggedSprites(List<SpriteEntry> list)
         {
+            bool recorded = false;
             for (int i = 0; i < _dragSprites.Count; i++)
             {
                 var sprite = _dragSprites[i];
                 var path = AssetDatabase.GetAssetPath(sprite);
                 if (string.IsNullOrEmpty(path) || ContainsSpritePath(list, path))
                     continue;
+                if (!recorded)
+                {
+                    RecordUndo("Add Sprite Mapping");
+                    recorded = true;
+                }
                 list.Add(new SpriteEntry
                 {
                     role = sprite.name,
                     assetPath = path,
                     imageType = "Simple"
                 });
-                _dirty = true;
                 ClearAssetCaches();
             }
         }
 
         private void AddDraggedPrefabs(List<PrefabEntry> list)
         {
+            bool recorded = false;
             for (int i = 0; i < _dragPrefabs.Count; i++)
             {
                 var prefab = _dragPrefabs[i];
                 var path = AssetDatabase.GetAssetPath(prefab);
                 if (string.IsNullOrEmpty(path) || ContainsPrefabPath(list, path))
                     continue;
+                if (!recorded)
+                {
+                    RecordUndo("Add Prefab Mapping");
+                    recorded = true;
+                }
                 list.Add(new PrefabEntry
                 {
                     role = prefab.name,
                     prefabPath = path
                 });
-                _dirty = true;
                 ClearAssetCaches();
             }
         }
@@ -1329,8 +1443,8 @@ namespace Indey.UIPrefabBuilder.UI
         {
             if (_dragSprites.Count == 0)
                 return;
+            RecordUndo("Replace Sprite Mapping");
             AssignSprite(entry, _dragSprites[0], true);
-            _dirty = true;
             ClearAssetCaches();
             for (int i = 1; i < _dragSprites.Count; i++)
             {
@@ -1352,8 +1466,8 @@ namespace Indey.UIPrefabBuilder.UI
         {
             if (_dragPrefabs.Count == 0)
                 return;
+            RecordUndo("Replace Prefab Mapping");
             AssignPrefab(entry, _dragPrefabs[0], true);
-            _dirty = true;
             ClearAssetCaches();
             for (int i = 1; i < _dragPrefabs.Count; i++)
             {

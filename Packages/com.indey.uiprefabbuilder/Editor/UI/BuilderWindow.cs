@@ -199,6 +199,7 @@ namespace Indey.UIPrefabBuilder.UI
                 _sessions.SessionHistoryRestored -= OnSessionHistoryRestored;
             ConsoleLogger.OnLogAdded -= OnLogAdded;
             if (_planWindow != null && _planWindow.TrySave()) _planWindow.Close();
+            _projectConfigPanel?.Dispose();
             PersistSession();
             _agent?.Dispose();
         }

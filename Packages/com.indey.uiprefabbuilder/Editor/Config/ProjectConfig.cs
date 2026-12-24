@@ -15,8 +15,10 @@ namespace Indey.UIPrefabBuilder.Config
     [Serializable]
     public class ProjectConfig
     {
-        private static ProjectConfig _current;
+        private static ProjectConfigUndoHost _undoHost;
         private static bool _loaded;
+        private static bool _hasConfigFile;
+        private static string _savedSnapshotJson = "";
 
         public BasicInfo basicInfo = new BasicInfo();
         public List<SpriteEntry> spriteMapping = new List<SpriteEntry>();
@@ -36,52 +38,86 @@ namespace Indey.UIPrefabBuilder.Config
             }
         }
 
+        public static bool HasConfigFile
+        {
+            get
+            {
+                if (!_loaded) Load();
+                return _hasConfigFile;
+            }
+        }
+
         public static ProjectConfig Current
         {
             get
             {
                 if (!_loaded) Load();
-                return _current;
+                return EnsureUndoHost().config;
             }
+        }
+
+        private static ProjectConfigUndoHost EnsureUndoHost()
+        {
+            if (_undoHost == null)
+            {
+                _undoHost = ScriptableObject.CreateInstance<ProjectConfigUndoHost>();
+                _undoHost.hideFlags = HideFlags.HideAndDontSave;
+            }
+            if (_undoHost.config == null)
+                _undoHost.config = new ProjectConfig();
+            return _undoHost;
         }
 
         public static void Load()
         {
             _loaded = true;
+            var host = EnsureUndoHost();
             var path = ConfigPath;
-            if (File.Exists(path))
+            if (!File.Exists(path))
             {
-                try
-                {
-                    var json = File.ReadAllText(path, Encoding.UTF8);
-                    _current = DeserializeAndMigrate(json);
-                    ConsoleLogger.LogVolatile("[ProjectConfig] Loaded from " + path);
-                    return;
-                }
-                catch (Exception e)
-                {
-                    ConsoleLogger.Warning($"[ProjectConfig] Failed to load: {e.Message}");
-                }
+                _hasConfigFile = false;
+                host.config = new ProjectConfig();
+                _savedSnapshotJson = SerializeSnapshot(host.config);
+                return;
             }
-            _current = new ProjectConfig();
+
+            _hasConfigFile = true;
+            try
+            {
+                var json = File.ReadAllText(path, Encoding.UTF8);
+                host.config = DeserializeAndMigrate(json);
+                _savedSnapshotJson = SerializeSnapshot(host.config);
+                ConsoleLogger.LogVolatile("[ProjectConfig] Loaded from " + path);
+            }
+            catch (Exception e)
+            {
+                ConsoleLogger.Warning($"[ProjectConfig] Failed to load: {e.Message}");
+                host.config = new ProjectConfig();
+                _savedSnapshotJson = SerializeSnapshot(host.config);
+            }
         }
 
         public static void Reload()
         {
             _loaded = false;
+            if (_undoHost != null)
+                Undo.ClearUndo(_undoHost);
             Load();
         }
 
         public static void Save()
         {
-            if (_current == null) return;
+            var cfg = Current;
+            if (cfg == null) return;
             try
             {
-                Normalize(_current);
+                Normalize(cfg);
                 var dir = Path.GetDirectoryName(ConfigPath);
                 if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
-                var json = JsonConvert.SerializeObject(_current, Formatting.Indented);
+                var json = JsonConvert.SerializeObject(cfg, Formatting.Indented);
                 File.WriteAllText(ConfigPath, json, Encoding.UTF8);
+                _hasConfigFile = true;
+                _savedSnapshotJson = SerializeSnapshot(cfg);
                 ConsoleLogger.Log("[ProjectConfig] Saved to " + ConfigPath);
             }
             catch (Exception e)
@@ -90,47 +126,24 @@ namespace Indey.UIPrefabBuilder.Config
             }
         }
 
-        public static void Export(string path)
+        public static void RecordUndo(string actionName)
         {
-            if (_current == null) return;
-            try
-            {
-                Normalize(_current);
-                var json = JsonConvert.SerializeObject(_current, Formatting.Indented);
-                File.WriteAllText(path, json, Encoding.UTF8);
-                ConsoleLogger.Log("[ProjectConfig] Exported to " + path);
-            }
-            catch (Exception e)
-            {
-                ConsoleLogger.Error($"[ProjectConfig] Export failed: {e.Message}");
-            }
+            if (!_loaded) Load();
+            var host = EnsureUndoHost();
+            Undo.RecordObject(host, string.IsNullOrEmpty(actionName) ? "Edit Project Config" : actionName);
         }
 
-        public static void Import(string path)
+        public static bool IsModifiedFromDisk()
         {
-            if (!File.Exists(path))
-            {
-                ConsoleLogger.Warning("[ProjectConfig] Import file not found: " + path);
-                return;
-            }
-            try
-            {
-                var json = File.ReadAllText(path, Encoding.UTF8);
-                _current = DeserializeAndMigrate(json);
-                _loaded = true;
-                ConsoleLogger.Log("[ProjectConfig] Imported from " + path);
-            }
-            catch (Exception e)
-            {
-                ConsoleLogger.Error($"[ProjectConfig] Import failed: {e.Message}");
-            }
+            if (!_loaded) Load();
+            if (!_hasConfigFile) return false;
+            return !string.Equals(SerializeSnapshot(EnsureUndoHost().config), _savedSnapshotJson, StringComparison.Ordinal);
         }
 
-        public static void Reset()
+        private static string SerializeSnapshot(ProjectConfig cfg)
         {
-            _current = new ProjectConfig();
-            _loaded = true;
-            ConsoleLogger.Log("[ProjectConfig] Reset to defaults");
+            if (cfg == null) return "";
+            return JsonConvert.SerializeObject(cfg, Formatting.None);
         }
 
         private static ProjectConfig DeserializeAndMigrate(string json)
@@ -642,5 +655,10 @@ namespace Indey.UIPrefabBuilder.Config
         public string role = "";
         public string typeName = "";
         public string description = "";
+    }
+
+    internal sealed class ProjectConfigUndoHost : ScriptableObject
+    {
+        public ProjectConfig config = new ProjectConfig();
     }
 }

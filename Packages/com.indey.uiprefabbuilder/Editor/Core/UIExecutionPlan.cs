@@ -14,6 +14,8 @@ namespace Indey.UIPrefabBuilder.Core
         public string summary = "";
         public string targetPrefabPath = "";
         public string workflowAction = "";
+        public int canvasWidth;
+        public int canvasHeight;
         public List<string> reusedSubPrefabs = new List<string>();
         public List<string> referencePrefabs = new List<string>();
         public List<PlanHierarchyNode> hierarchyNodes = new List<PlanHierarchyNode>();
@@ -46,7 +48,92 @@ namespace Indey.UIPrefabBuilder.Core
             AppendLegacySection(plan, obj["plannedChanges"], "Planned changes");
             AppendLegacySection(plan, obj["risks"], "Risks");
             AppendLegacySection(plan, obj["openQuestions"], "Open questions");
+            plan.EnsureSpriteSlots();
             return plan;
+        }
+
+        public void EnsureSpriteSlots()
+        {
+            foreach (var node in hierarchyNodes)
+            {
+                if (string.IsNullOrWhiteSpace(node?.spriteSlot) || BindingFor(node) != null) continue;
+                spriteBindings.Add(new PlanSpriteBinding
+                {
+                    slot = node.spriteSlot, nodeName = node.name, missing = true, analysis = node.notes
+                });
+            }
+        }
+
+        public PlanSpriteBinding BindingFor(PlanHierarchyNode node)
+        {
+            if (node == null) return null;
+            if (string.IsNullOrWhiteSpace(node.spriteSlot))
+                return spriteBindings.Find(b => b != null && b.nodeName == node.name);
+            // Multiple nodes may share a slot. A secondary icon on a prefab must not
+            // replace the primary background just because their nodeName is the same.
+            return spriteBindings.Find(b => b != null && b.slot == node.spriteSlot && b.nodeName == node.name)
+                ?? spriteBindings.Find(b => b != null && b.slot == node.spriteSlot);
+        }
+
+        // Hierarchy edits are local to one node. Editing the binding list still
+        // changes every node using that slot.
+        internal PlanSpriteBinding GetNodeBindingForEdit(PlanHierarchyNode node)
+        {
+            var current = BindingFor(node);
+            if (current != null)
+            {
+                var other = hierarchyNodes.Find(n => n != null && n != node && BindingFor(n) == current);
+                if (other == null) return current;
+                if (current.nodeName == node.name) current.nodeName = other.name;
+            }
+
+            var stem = node.name + "_sprite";
+            var slot = stem;
+            for (int suffix = 2; spriteBindings.Exists(b => b != null && b.slot == slot); suffix++)
+                slot = stem + "_" + suffix;
+            node.spriteSlot = slot;
+            var binding = new PlanSpriteBinding
+            {
+                slot = slot, nodeName = node.name, imageType = current?.imageType ?? "Simple"
+            };
+            spriteBindings.Add(binding);
+            return binding;
+        }
+
+        public void PrepareForBuild(Func<string, bool> hasSprite)
+        {
+            EnsureSpriteSlots();
+            foreach (var binding in spriteBindings)
+            {
+                if (binding == null) continue;
+                if (!binding.missing && !string.IsNullOrWhiteSpace(binding.assetPath) && hasSprite(binding.assetPath)) continue;
+                if (!string.IsNullOrWhiteSpace(binding.assetPath) && string.IsNullOrWhiteSpace(binding.analysis))
+                    binding.analysis = "Unavailable sprite: " + binding.assetPath;
+                binding.missing = true;
+                binding.assetPath = "";
+                binding.imageType = "Simple";
+                binding.source = "None";
+            }
+        }
+
+        public bool UsesDefaultImage(string hierarchyPath)
+        {
+            if (!locked || string.IsNullOrEmpty(hierarchyPath)) return false;
+            var name = hierarchyPath.Substring(hierarchyPath.LastIndexOf('/') + 1);
+            foreach (var node in hierarchyNodes)
+            {
+                if (node?.name != name || BindingFor(node)?.missing != true) continue;
+                var path = name;
+                var parent = node.parent;
+                while (!string.IsNullOrEmpty(parent) && path.Length < hierarchyPath.Length)
+                {
+                    path = parent + "/" + path;
+                    parent = hierarchyNodes.Find(n => n != null && n.name == parent)?.parent;
+                }
+                if (string.IsNullOrEmpty(parent) && (path == hierarchyPath || hierarchyPath.EndsWith("/" + path, StringComparison.Ordinal)))
+                    return true;
+            }
+            return false;
         }
 
         private static void AppendLegacySection(UIExecutionPlan plan, JToken items, string heading)
@@ -94,6 +181,7 @@ namespace Indey.UIPrefabBuilder.Core
             sb.AppendLine(locked
                 ? "Follow the approved brief and its acceptance checks. Keep the confirmed hierarchy and sprites. If edits conflict, ask rather than guessing."
                 : "Revise this draft only. Preserve manual decisions unless the user changes them. Keep the brief and execution details consistent.");
+            sb.AppendLine("Current spriteBindings override older notes, analysis and summary. Use User selections exactly. For missing=true keep a default Image (spritePath=\"\", Simple, white); no tint, substitutions, dummy text or further search. Preserve intentional solid colors on nodes without sprite slots.");
             sb.AppendLine(ToJson());
             return sb.ToString();
         }
@@ -126,6 +214,7 @@ namespace Indey.UIPrefabBuilder.Core
         public string assetPath = "";
         public string imageType = "Simple";
         public string source = "";
+        public string analysis = "";
         public float confidence;
         public bool missing;
         public List<string> alternatives = new List<string>();

@@ -126,7 +126,7 @@ namespace Indey.UIPrefabBuilder.Skills
                 ["success"] = true,
                 ["count"] = count,
                 ["legend"] = legend,
-                ["message"] = "Contact sheet of candidate sprites. Pick by index after looking at the image. If none match, use a color fallback and record that in the plan."
+                ["message"] = "Contact sheet of candidate sprites. Pick by index after looking at the image. If none match, submit a missing binding with analysis for manual assignment."
             };
 
             if (Config.BuilderSettings.Get().SupportsVision && png != null)
@@ -144,6 +144,11 @@ namespace Indey.UIPrefabBuilder.Skills
             var error = plan.Validate();
             if (error != null) return Error(error);
 
+            var basic = Config.ProjectConfig.Current.basicInfo;
+            plan.canvasWidth = basic.designWidth;
+            plan.canvasHeight = basic.designHeight;
+            if (!PlanWorkingMemory.ReviewEnabled)
+                plan.PrepareForBuild(path => AssetDatabase.LoadAssetAtPath<Sprite>(path) != null);
             PlanWorkingMemory.Set(plan, locked: !PlanWorkingMemory.ReviewEnabled);
             return new JObject
             {

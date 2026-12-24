@@ -574,8 +574,7 @@ namespace Indey.UIPrefabBuilder.Core
                 case AgentPhase.ResolveAssets:
                     sb.AppendLine("- Match sprites with match_sprite_by_region_batch first, then search_sprites_by_text_batch if needed.");
                     sb.AppendLine("- Call preview_sprites_sheet and LOOK at the contact sheet before choosing a sprite.");
-                    sb.AppendLine("- When every slot has a path or an honest color fallback, call submit_ui_plan once. Keep human intent in summary, precise execution data in hierarchyNodes and spriteBindings.");
-                    sb.AppendLine("- ResolveAssets is budgeted: after a few search/preview rounds, submit the plan. Missing sprites must be recorded as fallbacks, not searched forever.");
+                    sb.AppendLine("- After a few search/preview rounds, call submit_ui_plan once. Every sprite slot needs a path or a missing binding with analysis for manual assignment. Keep human intent in summary, precise execution data in hierarchyNodes and spriteBindings.");
                     break;
                 case AgentPhase.Build:
                     sb.AppendLine("- Build exactly the locked UIExecutionPlan. Do not invent a different hierarchy.");
@@ -716,10 +715,11 @@ namespace Indey.UIPrefabBuilder.Core
                     sb.AppendLine("- Match every distinct sprite with match_sprite_by_region_batch. Pass role=bg/header/button/icon/frame/bar.");
                     sb.AppendLine("- A box that contains other measured parts is not a sprite. Match the parts, or a frame-edge box.");
                     sb.AppendLine("- Call preview_sprites_sheet and look at the numbered contact sheet before choosing.");
-                    sb.AppendLine("- If nothing matches, record a color fallback in spriteBindings.missing=true.");
+                    sb.AppendLine("- Never leave a missing graphic only in prose. Submit each distinct missing asset with slot, nodeName, missing=true, assetPath='', and analysis describing its appearance, usage and why matching failed. Separate icon and background nodes, including inside reused prefabs. Share slots only for identical art.");
+                    sb.AppendLine("- Use #RRGGBB or #RRGGBBAA for colors in prose and nodes. Do not give intentional flat fills or masks a missing sprite slot.");
                     sb.AppendLine("- Write summary as a concise Markdown plan for a person to review and edit. Start with a descriptive heading. Explain the user's intended outcome, what will change and what must stay intact. Outline concrete steps by UI region, reuse decisions and observable acceptance checks.");
                     sb.AppendLine("- Adapt the length to the task. Mention real ambiguities, assumptions and visible fallback effects only when relevant. Avoid templates, tool logs and repeating node data. For edits, describe only the affected subtree.");
-                    sb.AppendLine("- Do not spend the whole task searching. After the preview budget, submit with fallbacks for anything still missing.");
+                    sb.AppendLine("- After the preview budget, submit even if some slots are still missing.");
                     break;
                 case AgentPhase.Build:
                     sb.AppendLine("- Build exactly the locked UIExecutionPlan. Keep sibling order so later panels do not cover the header.");
@@ -733,7 +733,7 @@ namespace Indey.UIPrefabBuilder.Core
                     break;
                 case AgentPhase.VerifyAndFix:
                     sb.AppendLine("- Chain: take_screenshot → analyze_screenshot → report_visual_verdict on the SAME latest capture.");
-                    sb.AppendLine("- matches=true is rejected for missing sprites, empty text, one shared font size, untextured buttons, or factory defaults.");
+                    sb.AppendLine("- Keep explicitly missing bindings as default Images with no sprite; report them honestly, never try to replace them. Check for accidental missing sprites, empty text, one shared font size, untextured buttons or factory defaults elsewhere.");
                     sb.AppendLine("- Fix only named mismatches in place. Do not rebuild from scratch. At most 3 fix rounds.");
                     sb.AppendLine("- If a sprite looks wrong, preview_sprites_sheet once, then set_image_batch.");
                     sb.AppendLine("- Any scene edit invalidates the capture. Retake after every fix.");
@@ -976,7 +976,7 @@ namespace Indey.UIPrefabBuilder.Core
             }
             if (ShouldAbortUnresolvedPlan())
             {
-                HandleError("Agent stopped: ResolveAssets budget exhausted and submit_ui_plan was not called. Record missing sprites as fallbacks and submit the plan.");
+                HandleError("Agent stopped: ResolveAssets budget exhausted and submit_ui_plan was not called. Record missing sprites with analysis and submit the plan.");
                 return;
             }
             _currentStep++;
@@ -1099,7 +1099,7 @@ namespace Indey.UIPrefabBuilder.Core
                     {
                         _planningNudgeCount++;
                         InjectDirective(IsResolveBudgetExhausted()
-                            ? "ResolveAssets budget is exhausted. Call submit_ui_plan now. Use the sprites already confirmed, and set missing=true with a color fallback for anything still unresolved."
+                            ? "ResolveAssets budget is exhausted. Call submit_ui_plan now. Use the sprites already confirmed, and set missing=true with analysis for anything still unresolved."
                             : "Planning is not finished. Stay read-only and call submit_ui_plan with the full UIExecutionPlan before building.");
                         TransitionTo(AgentState.Thinking);
                         return;
@@ -1411,7 +1411,7 @@ namespace Indey.UIPrefabBuilder.Core
                     var blocked = new JObject
                     {
                         ["success"] = false,
-                        ["error"] = "RESOLVE BUDGET EXHAUSTED: Stop searching and previewing. Call submit_ui_plan now. Use confirmed sprite paths, and set missing=true with a color fallback for anything unresolved."
+                        ["error"] = "RESOLVE BUDGET EXHAUSTED: Stop searching and previewing. Call submit_ui_plan now. Use confirmed sprite paths, and set missing=true with analysis for anything unresolved."
                     }.ToString();
                     ConsoleLogger.Log($"[Agent] ResolveAssets budget blocked '{call.Name}'.");
                     RecordToolResult(call, blocked);
@@ -1455,7 +1455,7 @@ namespace Indey.UIPrefabBuilder.Core
                             ["success"] = false,
                             ["error"] = "SEARCH BLOCKED: Post-build search budget exhausted. You have already built UI elements. " +
                                 "Stop searching and continue styling with set_image_batch / set_text_properties_batch. " +
-                                "For missing assets, use a plain Image with color tint as fallback."
+                                "Leave unresolved sprite slots as default Images with no sprite."
                         }.ToString();
                         ConsoleLogger.Log($"[Agent] Search hard-blocked (post-build budget exceeded): {call.Name}");
                         RecordToolResult(call, result);
@@ -1470,7 +1470,7 @@ namespace Indey.UIPrefabBuilder.Core
                         {
                             ["success"] = false,
                             ["error"] = "SEARCH BLOCKED: Too many empty searches (" + _cumulativeEmptySearches + " total). " +
-                                "The assets you are looking for do not exist. Use fallback colors and move on to building/styling."
+                                "Record unmatched sprites as missing with analysis and move on."
                         }.ToString();
                         ConsoleLogger.Log($"[Agent] Search hard-blocked (cumulative empty limit): {call.Name}");
                         RecordToolResult(call, result);
@@ -1721,7 +1721,7 @@ namespace Indey.UIPrefabBuilder.Core
                                 resultObj["_hint"] = "STOP searching. You have made " + _consecutiveEmptySearches +
                                     " consecutive searches with 0 results (total empty: " + _cumulativeEmptySearches + "). " +
                                     "The asset does not exist in this project. " +
-                                    "Use a plain Image with color tint as fallback, or skip this element and move on to building the UI.";
+                                    "Keep the default Image with no sprite for unresolved slots and move on.";
                                 result = resultObj.ToString();
                             }
                         }
@@ -1984,7 +1984,7 @@ namespace Indey.UIPrefabBuilder.Core
                 InjectDirective(
                     "ResolveAssets budget is exhausted. Stop searching and previewing. " +
                     "Call submit_ui_plan now with confirmed sprite paths. " +
-                    "For anything still missing, set missing=true and use a color fallback.");
+                    "For anything still missing, set missing=true with analysis for manual assignment.");
                 ConsoleLogger.Log($"[Agent] ResolveAssets hard budget reached (steps={ResolveAssetsStepsUsed()}, previews={_resolvePreviewCalls}).");
                 return;
             }
@@ -1994,7 +1994,7 @@ namespace Indey.UIPrefabBuilder.Core
             _resolveSoftNudgeInjected = true;
             InjectDirective(
                 "You have searched and previewed enough to draft the plan. " +
-                "Submit submit_ui_plan soon. If a sprite is still missing, record a color fallback instead of searching again.");
+                "Submit submit_ui_plan soon. If a sprite is still missing, record missing=true with analysis instead of searching again.");
             ConsoleLogger.Log($"[Agent] ResolveAssets soft budget reached (steps={ResolveAssetsStepsUsed()}, previews={_resolvePreviewCalls}).");
         }
 
@@ -2147,7 +2147,7 @@ namespace Indey.UIPrefabBuilder.Core
                 _postBuildNudgeInjected = true;
                 InjectDirective(
                     "You have been searching for a while after already creating elements. " +
-                    "Please continue styling with the assets you have. Use color tints as fallback for missing assets.");
+                    "Please continue styling with the assets you have. Keep missing bindings as default Images with no sprite.");
                 ConsoleLogger.Log($"[Agent] Post-build search nudge ({_postBuildSearchSteps} search steps after build).");
                 return;
             }
@@ -2192,7 +2192,7 @@ namespace Indey.UIPrefabBuilder.Core
                 _searchBudgetWarningInjected = true;
                 InjectDirective(
                     "You have spent many steps searching. Please start building now with the assets you found. " +
-                    "Use plain Images with color tint for anything missing.");
+                    "Use default Images with no sprite for anything missing.");
                 ConsoleLogger.Log($"[Agent] Search budget hard limit reached ({_totalSearchSteps} steps).");
             }
             else if (_totalSearchSteps >= SearchBudgetSoft)
@@ -2200,7 +2200,7 @@ namespace Indey.UIPrefabBuilder.Core
                 _searchBudgetWarningInjected = true;
                 InjectDirective(
                     "You have enough information to start building. " +
-                    "Please begin creating UI elements now. Use fallback colors for assets you couldn't find.");
+                    "Please begin creating UI elements now. Leave missing sprite slots as default Images with no sprite.");
                 ConsoleLogger.Log($"[Agent] Search budget soft limit reached ({_totalSearchSteps} steps).");
             }
         }

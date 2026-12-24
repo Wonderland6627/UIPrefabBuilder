@@ -837,7 +837,7 @@ namespace Indey.UIPrefabBuilder.Skills
                     P("workflowAction", "string", "new / modify / auto", false),
                     PArray("reusedSubPrefabs", "Reusable sub-prefab paths", false, new JObject { ["type"] = "string" }),
                     PArray("referencePrefabs", "Reference prefab paths", false, new JObject { ["type"] = "string" }),
-                    PArray("hierarchyNodes", "Named UI nodes in build order. Include at least the root.", true, new JObject
+                    PArray("hierarchyNodes", "Named UI nodes in build order, including the root. Use parent-local anchored x/y (+y up), width/height in design pixels, #RRGGBB or #RRGGBBAA colors. Give each graphic layer its own node and spriteSlot, including missing icons inside prefabs. Intentional solid fills have no slot.", true, new JObject
                     {
                         ["type"] = "object",
                         ["properties"] = new JObject
@@ -858,7 +858,7 @@ namespace Indey.UIPrefabBuilder.Skills
                             ["notes"] = new JObject { ["type"] = "string" }
                         }
                     }),
-                    PArray("spriteBindings", "Sprite slot bindings", false, new JObject
+                    PArray("spriteBindings", "Include every slot. When artwork is unavailable use missing=true, assetPath='' and analysis; never invent substitute art.", false, new JObject
                     {
                         ["type"] = "object",
                         ["properties"] = new JObject
@@ -866,8 +866,9 @@ namespace Indey.UIPrefabBuilder.Skills
                             ["slot"] = new JObject { ["type"] = "string" },
                             ["nodeName"] = new JObject { ["type"] = "string" },
                             ["assetPath"] = new JObject { ["type"] = "string" },
-                            ["imageType"] = new JObject { ["type"] = "string" },
+                            ["imageType"] = new JObject { ["type"] = "string", ["enum"] = new JArray("Simple", "Sliced", "Tiled", "Filled") },
                             ["source"] = new JObject { ["type"] = "string" },
+                            ["analysis"] = new JObject { ["type"] = "string", ["description"] = "For a missing sprite: describe the expected graphic, distinguishing visual features, where it is used and why no candidate matched. Use the output language." },
                             ["confidence"] = new JObject { ["type"] = "number" },
                             ["missing"] = new JObject { ["type"] = "boolean" }
                         }

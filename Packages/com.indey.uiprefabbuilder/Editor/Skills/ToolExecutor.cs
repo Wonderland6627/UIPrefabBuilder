@@ -345,7 +345,9 @@ namespace Indey.UIPrefabBuilder.Skills
         {
             var parent = FindGO(Str(args, "parent"));
             if (parent == null) return TargetNotFound(Str(args, "parent"));
-            return Created(UICreator.CreatePanel(Str(args, "name"), parent.transform, ReadColor(args, 1, 1, 1, 1)));
+            var panel = UICreator.CreatePanel(Str(args, "name"), parent.transform, ReadColor(args, 1, 1, 1, 1));
+            ApplyPlannedNone(panel);
+            return Created(panel);
         }
 
         private string DoCreateButton(JObject args)
@@ -364,6 +366,7 @@ namespace Indey.UIPrefabBuilder.Skills
                 Int(args, "fontSize", 18),
                 spriteErrors);
             if (go == null) return Error("Failed to create.");
+            ApplyPlannedNone(go);
 
             var result = new JObject { ["success"] = true, ["name"] = go.name, ["path"] = GetHierarchyPath(go) };
             AttachSpriteWarnings(result, spriteErrors);
@@ -385,6 +388,7 @@ namespace Indey.UIPrefabBuilder.Skills
             var go = UICreator.CreateImage(Str(args, "name"), parent.transform, Str(args, "spritePath", ""),
                 new Vector2(Float(args, "width", 100), Float(args, "height", 100)), out var spriteError);
             if (go == null) return Error("Failed to create.");
+            ApplyPlannedNone(go);
             var result = new JObject { ["success"] = true, ["name"] = go.name, ["path"] = GetHierarchyPath(go) };
             if (!string.IsNullOrEmpty(spriteError)) result["warning"] = spriteError;
             return result.ToString();
@@ -616,6 +620,7 @@ namespace Indey.UIPrefabBuilder.Skills
                             results.Add(ItemFail(name, $"Unknown type: {type}"));
                             fail++; continue;
                     }
+                    ApplyPlannedNone(go);
                     // 对于 text 类型，创建后立即验证 text 内容是否写入成功
                     if (type == "text" && go != null && !string.IsNullOrEmpty(text))
                     {
@@ -788,10 +793,26 @@ namespace Indey.UIPrefabBuilder.Skills
 
         #region Image & Text
 
+        // A missing slot is an explicit choice once Build starts. Do not let a
+        // model retry or an old color-fallback note put substitute artwork here.
+        private static bool ApplyPlannedNone(GameObject go)
+        {
+            if (go == null || PlanWorkingMemory.Current?.UsesDefaultImage(GetHierarchyPath(go)) != true) return false;
+            var image = go.GetComponent<Image>();
+            if (image == null) return false;
+            if (image.sprite == null && image.type == Image.Type.Simple && image.color == Color.white) return true;
+            Undo.RecordObject(image, "Keep planned default Image");
+            image.sprite = null;
+            image.type = Image.Type.Simple;
+            image.color = Color.white;
+            return true;
+        }
+
         private string DoSetImage(JObject args)
         {
             var go = FindGO(Str(args, "target"));
             if (go == null) return TargetNotFound(Str(args, "target"));
+            if (ApplyPlannedNone(go)) return Ok("Kept default Image (None) as planned.");
             Color? color = null;
             if (args["r"] != null || args["g"] != null || args["b"] != null)
                 color = new Color(Float(args, "r", 1), Float(args, "g", 1), Float(args, "b", 1), Float(args, "a", 1));
@@ -831,6 +852,12 @@ namespace Indey.UIPrefabBuilder.Skills
                 if (go == null) { results.Add(ItemFail(target ?? "?", "Not found")); fail++; continue; }
                 try
                 {
+                    if (ApplyPlannedNone(go))
+                    {
+                        results.Add(new JObject { ["success"] = true, ["name"] = go.name, ["message"] = "Kept default Image (None) as planned." });
+                        success++;
+                        continue;
+                    }
                     Color? color = null;
                     if (item["r"] != null || item["g"] != null || item["b"] != null)
                         color = new Color(
@@ -1036,6 +1063,7 @@ namespace Indey.UIPrefabBuilder.Skills
         {
             var go = FindGO(Str(args, "target"));
             if (go == null) return TargetNotFound(Str(args, "target"));
+            if (ApplyPlannedNone(go)) return Ok("Kept default Image (None) as planned.");
             var spritePath = Str(args, "spritePath");
             var repeatedMiss = CheckMissingSpriteStrike(GetHierarchyPath(go), spritePath);
             if (repeatedMiss != null) return Error(repeatedMiss);
@@ -1050,6 +1078,7 @@ namespace Indey.UIPrefabBuilder.Skills
         {
             var go = FindGO(Str(args, "target"));
             if (go == null) return TargetNotFound(Str(args, "target"));
+            if (ApplyPlannedNone(go)) return Ok("Kept default Image (None) as planned.");
             var tintColor = new Color(Float(args, "r"), Float(args, "g"), Float(args, "b"), Float(args, "a", 1));
             var tintRefusal = RefuseContainerTint(go, null, tintColor);
             if (tintRefusal != null) return Error(tintRefusal);
@@ -2710,6 +2739,7 @@ namespace Indey.UIPrefabBuilder.Skills
                     if (Mathf.Min(size.x, size.y) <= 8f) continue;
                     if (IsHairlineName(img.gameObject.name)) continue;
                     if (size.x > iconMaxSize || size.y > iconMaxSize) continue;
+                    if (PlanWorkingMemory.Current?.UsesDefaultImage(GetHierarchyPath(img.gameObject)) == true) continue;
 
                     names.Add(GetHierarchyPath(img.gameObject));
                     if (names.Count >= 12) return names;
@@ -3010,6 +3040,7 @@ namespace Indey.UIPrefabBuilder.Skills
                 if (img == null || !img.isActiveAndEnabled) continue;
                 if (img.sprite != null) continue;
                 if (img.color.a <= 0.01f) continue;
+                if (PlanWorkingMemory.Current?.UsesDefaultImage(GetHierarchyPath(img.gameObject)) == true) continue;
 
                 // A deliberately tinted flat button is a legitimate choice; an untouched white or
                 // the old default blue means nobody ever styled it.
@@ -3638,7 +3669,7 @@ namespace Indey.UIPrefabBuilder.Skills
             resultObj["lowConfidence"] = true;
             resultObj["_hint"] = $"Best {kind} match confidence is low ({topScore:0.###} vs a healthy bar of {confidentBar:0.###}). " +
                 "It likely does NOT visually match the target element. Do NOT silently apply it as if it were a solid match — " +
-                "prefer a plain color-tinted Image as an honest fallback, and mention in your final summary that no confident asset was found for this element.";
+                "record missing=true with analysis for manual assignment if no candidate matches. Keep an unassigned slot as a default Image with no sprite.";
         }
 
         private static SpriteRerankQuery BuildRerankQuery(JObject args, JObject regionObj, float width, float height, int cropW, int cropH)

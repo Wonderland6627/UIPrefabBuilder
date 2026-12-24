@@ -94,6 +94,7 @@ namespace Indey.UIPrefabBuilder.UI
                 var plan = ReadDraft();
                 var error = plan.Validate();
                 if (error != null) throw new InvalidDataException(error);
+                plan.PrepareForBuild(path => UnityEditor.AssetDatabase.LoadAssetAtPath<UnityEngine.Sprite>(path) != null);
                 plan.locked = true;
                 Write(plan);
                 Status = Started;

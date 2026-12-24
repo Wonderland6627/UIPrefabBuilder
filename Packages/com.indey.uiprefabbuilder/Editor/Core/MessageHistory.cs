@@ -619,43 +619,29 @@ namespace Indey.UIPrefabBuilder.Core
             json = compact.ToString(Newtonsoft.Json.Formatting.None);
             if (json.Length <= MaxStructuredToolResultChars) return json;
 
-            compactConfig.Remove("styleTokens");
-            compactConfig.Remove("assetScopes");
+            compactConfig.Remove("assetDirectories");
             return compact.ToString(Newtonsoft.Json.Formatting.None);
         }
 
         private static void StripEmptyConfigFields(Newtonsoft.Json.Linq.JObject config)
         {
-            if (config["styleTokens"] is Newtonsoft.Json.Linq.JObject tokens)
+            if (config["assetDirectories"] is Newtonsoft.Json.Linq.JArray dirs)
             {
-                var drop = new List<string>();
-                foreach (var prop in tokens.Properties())
+                var kept = new Newtonsoft.Json.Linq.JArray();
+                foreach (var item in dirs)
                 {
-                    if (prop.Value == null || prop.Value.Type == Newtonsoft.Json.Linq.JTokenType.Null)
+                    if (item is Newtonsoft.Json.Linq.JObject entry)
                     {
-                        drop.Add(prop.Name);
-                        continue;
+                        if (!string.IsNullOrWhiteSpace(entry["path"]?.ToString()))
+                            kept.Add(entry);
                     }
-                    if (prop.Value.Type == Newtonsoft.Json.Linq.JTokenType.String
-                        && string.IsNullOrWhiteSpace(prop.Value.ToString()))
-                        drop.Add(prop.Name);
-                    else if ((prop.Value.Type == Newtonsoft.Json.Linq.JTokenType.Integer
-                              || prop.Value.Type == Newtonsoft.Json.Linq.JTokenType.Float)
-                             && prop.Value.ToObject<float>() == 0f)
-                        drop.Add(prop.Name);
+                    else if (!string.IsNullOrWhiteSpace(item?.ToString()))
+                    {
+                        kept.Add(item);
+                    }
                 }
-                foreach (var name in drop) tokens.Remove(name);
-                if (!tokens.Properties().Any()) config.Remove("styleTokens");
-            }
-
-            if (config["assetScopes"] is Newtonsoft.Json.Linq.JObject scopes)
-            {
-                bool any = false;
-                foreach (var prop in scopes.Properties())
-                {
-                    if (prop.Value is Newtonsoft.Json.Linq.JArray arr && arr.Count > 0) any = true;
-                }
-                if (!any) config.Remove("assetScopes");
+                if (kept.Count == 0) config.Remove("assetDirectories");
+                else config["assetDirectories"] = kept;
             }
         }
 

@@ -64,7 +64,7 @@ namespace Indey.UIPrefabBuilder.Indexing
             }
             if (pattern == null) return hits;
 
-            var dirs = ProjectConfig.Current?.indexingConfig?.indexDirectories;
+            var dirs = ProjectConfig.Current?.GetAssetDirectoryPaths();
             if (dirs == null || dirs.Count == 0)
                 dirs = new List<string> { "Assets" };
 
@@ -112,16 +112,20 @@ namespace Indey.UIPrefabBuilder.Indexing
         private static float ScopeBonus(string assetPath, string preferredScope)
         {
             if (string.IsNullOrEmpty(assetPath)) return 0f;
-            var cfg = ProjectConfig.Current;
             if (!string.IsNullOrEmpty(preferredScope)
                 && assetPath.StartsWith(preferredScope.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase))
                 return 0.08f;
 
-            if (cfg?.assetScopes != null)
+            var entry = ProjectConfig.Current?.FindBestAssetDirectory(assetPath);
+            if (entry != null)
             {
-                if (StartsWithAny(assetPath, cfg.assetScopes.commonUiDirectories)) return 0.05f;
-                if (StartsWithAny(assetPath, cfg.assetScopes.commonIconDirectories)) return 0.04f;
-                if (StartsWithAny(assetPath, cfg.assetScopes.moduleRootDirectories)) return 0.03f;
+                switch (entry.role)
+                {
+                    case AssetDirectoryRole.CommonUI: return 0.05f;
+                    case AssetDirectoryRole.CommonIcon: return 0.04f;
+                    case AssetDirectoryRole.ModuleRoot: return 0.03f;
+                    default: return 0.02f;
+                }
             }
 
             if (assetPath.IndexOf("/Common/", StringComparison.OrdinalIgnoreCase) >= 0) return 0.02f;
@@ -175,26 +179,15 @@ namespace Indey.UIPrefabBuilder.Indexing
 
         private static string ResolveScope(string assetPath)
         {
-            var cfg = ProjectConfig.Current;
-            if (cfg?.assetScopes != null)
+            var entry = ProjectConfig.Current?.FindBestAssetDirectory(assetPath);
+            if (entry == null) return "other";
+            switch (entry.role)
             {
-                if (StartsWithAny(assetPath, cfg.assetScopes.commonUiDirectories)) return "common";
-                if (StartsWithAny(assetPath, cfg.assetScopes.commonIconDirectories)) return "icon";
-                if (StartsWithAny(assetPath, cfg.assetScopes.moduleRootDirectories)) return "module";
+                case AssetDirectoryRole.CommonUI: return "common";
+                case AssetDirectoryRole.CommonIcon: return "icon";
+                case AssetDirectoryRole.ModuleRoot: return "module";
+                default: return "general";
             }
-            return "other";
-        }
-
-        private static bool StartsWithAny(string path, List<string> dirs)
-        {
-            if (dirs == null || string.IsNullOrEmpty(path)) return false;
-            foreach (var dir in dirs)
-            {
-                if (string.IsNullOrEmpty(dir)) continue;
-                if (path.StartsWith(dir.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase))
-                    return true;
-            }
-            return false;
         }
 
         private static List<MatchResult> Trim(List<MatchResult> candidates, int topK)

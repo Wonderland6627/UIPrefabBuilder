@@ -1858,7 +1858,7 @@ namespace Indey.UIPrefabBuilder.Skills
             {
                 if (!ProjectConfig.Current.IsSubComponentPrefab(path))
                 {
-                    return Error("MODE BLOCKED: New mode can only instantiate prefabs marked usageKind=SubComponent in Project Config. " +
+                    return Error("MODE BLOCKED: New mode can only instantiate sub-component prefabs listed in Project Config Prefab Mapping. " +
                         "Do not instantiate a page/template prefab as the new root. Use create_batch for the page itself.");
                 }
             }

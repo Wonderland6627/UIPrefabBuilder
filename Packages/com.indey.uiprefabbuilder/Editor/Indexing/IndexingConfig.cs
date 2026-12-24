@@ -3,13 +3,13 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
+using Indey.UIPrefabBuilder.Config;
 
 namespace Indey.UIPrefabBuilder.Indexing
 {
     [Serializable]
     public class IndexingConfig
     {
-        public List<string> indexDirectories = new List<string> { };
         public List<string> ignorePatterns = new List<string> { };
         public int topKDefault = 5;
         public float minConfidenceThreshold = 0.65f;
@@ -31,11 +31,18 @@ namespace Indey.UIPrefabBuilder.Indexing
 
         public bool IsInIndexDirectory(string assetPath)
         {
-            if (indexDirectories == null || indexDirectories.Count == 0)
+            return IsInIndexDirectory(assetPath, null);
+        }
+
+        public bool IsInIndexDirectory(string assetPath, List<string> directories)
+        {
+            var dirs = directories ?? ProjectConfig.Current?.GetAssetDirectoryPaths();
+            if (dirs == null || dirs.Count == 0)
                 return true;
 
-            return indexDirectories.Any(d =>
-                assetPath.StartsWith(d, StringComparison.OrdinalIgnoreCase));
+            return dirs.Any(d =>
+                !string.IsNullOrEmpty(d)
+                && assetPath.StartsWith(d.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase));
         }
 
         private static bool GlobMatch(string pattern, string input)

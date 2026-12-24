@@ -725,8 +725,8 @@ namespace Indey.UIPrefabBuilder.Core
             {
                 case PrefabWorkflowMode.New:
                     sb.AppendLine("Mode: NEW. Build a new UI root. Do not start from an existing page prefab.");
-                    sb.AppendLine("- You MAY `instantiate_prefab` only for Project Config entries marked usageKind=SubComponent (item slots, red dots, resource bars).");
-                    sb.AppendLine("- Do NOT instantiate a PageTemplate or overwrite an existing page prefab. Do NOT call `apply_prefab`.");
+                    sb.AppendLine("- You MAY `instantiate_prefab` only for sub-component prefabs listed in Project Config Prefab Mapping (item slots, red dots, resource bars).");
+                    sb.AppendLine("- Do NOT instantiate a whole page prefab or overwrite an existing page prefab. Do NOT call `apply_prefab`.");
                     sb.AppendLine("- You MAY `save_as_prefab` to an Assets path that does not already exist, including at the end of the build without a separate save request.");
                     sb.AppendLine("- Do NOT modify an existing prefab. To update one, call `request_prefab_edit` with its path and a reason, then stop and wait. Confirm allows `save_as_prefab` to overwrite that exact path. Undo means save a new prefab elsewhere.");
                     break;

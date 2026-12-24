@@ -17,8 +17,7 @@ namespace Indey.UIPrefabBuilder.UI
         private bool _foldPrefabs = true;
         private bool _foldComponents;
         private bool _foldRules;
-        private bool _foldScopes = true;
-        private bool _foldStyles;
+        private bool _foldDirs = true;
         private bool _foldRefs;
         private float _panelWidth = 300f;
 
@@ -68,9 +67,7 @@ namespace Indey.UIPrefabBuilder.UI
 
             DrawBasicInfo(config);
             GUILayout.Space(BuilderStyles.SectionGap);
-            DrawAssetScopes(config);
-            GUILayout.Space(BuilderStyles.SectionGap);
-            DrawStyleTokens(config);
+            DrawAssetDirectories(config);
             GUILayout.Space(BuilderStyles.SectionGap);
             DrawSpriteMapping(config);
             GUILayout.Space(BuilderStyles.SectionGap);
@@ -98,22 +95,6 @@ namespace Indey.UIPrefabBuilder.UI
 
                 GUILayout.FlexibleSpace();
 
-                if (GUILayout.Button("Scan UI", EditorStyles.toolbarButton, GUILayout.Width(58)))
-                {
-                    var suggestions = ProjectConfigScanner.Scan();
-                    if (suggestions.Count == 0)
-                    {
-                        EditorUtility.DisplayDialog("Scan Project UI", "No common UI folders, fonts, prefabs, or sliced buttons were detected.", "OK");
-                    }
-                    else if (EditorUtility.DisplayDialog("Scan Project UI",
-                        "Apply " + suggestions.Count + " suggested folders, fonts, prefabs, and sprites to this config?",
-                        "Apply", "Cancel"))
-                    {
-                        ProjectConfigScanner.Apply(ProjectConfig.Current, suggestions);
-                        _dirty = true;
-                        ClearAssetCaches();
-                    }
-                }
                 if (GUILayout.Button("Save", EditorStyles.toolbarButton, GUILayout.Width(38)))
                 {
                     ProjectConfig.Save();
@@ -183,41 +164,72 @@ namespace Indey.UIPrefabBuilder.UI
 
         #endregion
 
-        #region Asset Scopes / Styles / References
+        #region Asset Directories / References
 
-        private void DrawAssetScopes(ProjectConfig config)
+        private void DrawAssetDirectories(ProjectConfig config)
         {
-            if (config.assetScopes == null) config.assetScopes = new AssetScopes();
-            if (!BuilderStyles.BeginSectionFoldout(ref _foldScopes, "Asset Scopes"))
+            if (config.assetDirectories == null) config.assetDirectories = new List<AssetDirectoryEntry>();
+            if (!BuilderStyles.BeginSectionFoldout(ref _foldDirs, "Asset Directories (" + config.assetDirectories.Count + ")"))
                 return;
-            EditorGUILayout.BeginVertical(EditorStyles.helpBox);
-            EditorGUI.BeginChangeCheck();
-            DrawDirList("Common UI", config.assetScopes.commonUiDirectories);
-            DrawDirList("Common Icons", config.assetScopes.commonIconDirectories);
-            DrawDirList("Module Roots", config.assetScopes.moduleRootDirectories);
-            if (EditorGUI.EndChangeCheck()) _dirty = true;
-            EditorGUILayout.EndVertical();
-        }
 
-        private void DrawStyleTokens(ProjectConfig config)
-        {
-            if (config.styleTokens == null) config.styleTokens = new StyleTokens();
-            if (!BuilderStyles.BeginSectionFoldout(ref _foldStyles, "Style Tokens"))
-                return;
             EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+            EditorGUILayout.HelpBox(
+                "These directories are used for asset indexing and are searched first when matching sprites.",
+                MessageType.Info);
             EditorGUI.BeginChangeCheck();
-            config.styleTokens.defaultCnFont = EditorGUILayout.TextField("CN Font", config.styleTokens.defaultCnFont ?? "");
-            config.styleTokens.defaultEnFont = EditorGUILayout.TextField("EN Font", config.styleTokens.defaultEnFont ?? "");
-            config.styleTokens.titleFontSize = EditorGUILayout.IntField("Title Size", config.styleTokens.titleFontSize);
-            config.styleTokens.headerFontSize = EditorGUILayout.IntField("Header Size", config.styleTokens.headerFontSize);
-            config.styleTokens.bodyFontSize = EditorGUILayout.IntField("Body Size", config.styleTokens.bodyFontSize);
-            config.styleTokens.captionFontSize = EditorGUILayout.IntField("Caption Size", config.styleTokens.captionFontSize);
-            config.styleTokens.defaultOutlineColor = EditorGUILayout.TextField("Outline Color", config.styleTokens.defaultOutlineColor ?? "");
-            config.styleTokens.defaultOutlineWidth = EditorGUILayout.FloatField("Outline Width", config.styleTokens.defaultOutlineWidth);
-            config.styleTokens.maskColor = EditorGUILayout.TextField("Mask Color", config.styleTokens.maskColor ?? "");
-            config.styleTokens.titleColor = EditorGUILayout.TextField("Title Color", config.styleTokens.titleColor ?? "");
-            config.styleTokens.bodyColor = EditorGUILayout.TextField("Body Color", config.styleTokens.bodyColor ?? "");
+
+            int remove = -1;
+            for (int i = 0; i < config.assetDirectories.Count; i++)
+            {
+                var entry = config.assetDirectories[i];
+                if (entry == null)
+                {
+                    config.assetDirectories[i] = new AssetDirectoryEntry();
+                    entry = config.assetDirectories[i];
+                }
+
+                EditorGUILayout.BeginHorizontal();
+                entry.path = EditorGUILayout.TextField(entry.path ?? "");
+                if (GUILayout.Button("...", EditorStyles.miniButton, GUILayout.Width(24)))
+                {
+                    var selected = EditorUtility.OpenFolderPanel("Select Asset Directory", "Assets", "");
+                    if (!string.IsNullOrEmpty(selected))
+                        entry.path = ToRelativeAssetPath(selected);
+                }
+                entry.role = (AssetDirectoryRole)EditorGUILayout.EnumPopup(entry.role, GUILayout.Width(90));
+                if (GUILayout.Button("\u00d7", EditorStyles.miniButton, GUILayout.Width(20)))
+                    remove = i;
+                EditorGUILayout.EndHorizontal();
+            }
+
             if (EditorGUI.EndChangeCheck()) _dirty = true;
+            if (remove >= 0)
+            {
+                config.assetDirectories.RemoveAt(remove);
+                _dirty = true;
+            }
+
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.FlexibleSpace();
+            if (GUILayout.Button("+ Add Directory", EditorStyles.miniButton, GUILayout.Width(BuilderStyles.AddLabeledWidth)))
+            {
+                var selected = EditorUtility.OpenFolderPanel("Select Asset Directory", "Assets", "");
+                if (!string.IsNullOrEmpty(selected))
+                {
+                    var relative = ToRelativeAssetPath(selected);
+                    if (!config.assetDirectories.Exists(e =>
+                            e != null && string.Equals(e.path, relative, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        config.assetDirectories.Add(new AssetDirectoryEntry
+                        {
+                            path = relative,
+                            role = AssetDirectoryRole.General
+                        });
+                        _dirty = true;
+                    }
+                }
+            }
+            EditorGUILayout.EndHorizontal();
             EditorGUILayout.EndVertical();
         }
 
@@ -257,22 +269,16 @@ namespace Indey.UIPrefabBuilder.UI
             }
         }
 
-        private void DrawDirList(string label, List<string> dirs)
+        private static string ToRelativeAssetPath(string absolutePath)
         {
-            if (dirs == null) return;
-            EditorGUILayout.LabelField(label, EditorStyles.miniBoldLabel);
-            int remove = -1;
-            for (int i = 0; i < dirs.Count; i++)
-            {
-                EditorGUILayout.BeginHorizontal();
-                dirs[i] = EditorGUILayout.TextField(dirs[i] ?? "");
-                if (GUILayout.Button("x", EditorStyles.miniButton, GUILayout.Width(20)))
-                    remove = i;
-                EditorGUILayout.EndHorizontal();
-            }
-            if (remove >= 0) dirs.RemoveAt(remove);
-            if (GUILayout.Button("+ " + label, EditorStyles.miniButton))
-                dirs.Add("Assets/");
+            var dataPath = Application.dataPath.Replace('\\', '/');
+            var selected = absolutePath.Replace('\\', '/');
+
+            if (selected.StartsWith(dataPath))
+                return "Assets" + selected.Substring(dataPath.Length);
+            if (selected.Contains("/Assets"))
+                return "Assets" + selected.Substring(selected.IndexOf("/Assets") + 7);
+            return selected;
         }
 
         #endregion
@@ -504,12 +510,6 @@ namespace Indey.UIPrefabBuilder.UI
             }
 
             entry.description = HintTextField(entry.description, "Description", "prefab-desc-" + index, null);
-            var kinds = new[] { "SubComponent", "PageTemplate", "ReferenceOnly" };
-            int kindIndex = 0;
-            for (int k = 0; k < kinds.Length; k++)
-                if (string.Equals(entry.usageKind, kinds[k], StringComparison.OrdinalIgnoreCase)) kindIndex = k;
-            kindIndex = EditorGUILayout.Popup("Usage", kindIndex, kinds);
-            entry.usageKind = kinds[kindIndex];
             EditorGUILayout.EndVertical();
             EditorGUILayout.EndHorizontal();
             bool missing = prefab == null && !string.IsNullOrEmpty(entry.prefabPath);

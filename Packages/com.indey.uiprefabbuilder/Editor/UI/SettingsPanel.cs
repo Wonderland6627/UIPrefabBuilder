@@ -400,57 +400,38 @@ namespace Indey.UIPrefabBuilder.UI
 
         private void DrawIndexDirectories()
         {
-            var ic = GetOrCreateIndexingConfig();
-            if (ic == null) return;
+            var dirs = ProjectConfig.Current?.assetDirectories;
+            int count = 0;
+            if (dirs != null)
+            {
+                for (int i = 0; i < dirs.Count; i++)
+                {
+                    if (dirs[i] != null && !string.IsNullOrWhiteSpace(dirs[i].path))
+                        count++;
+                }
+            }
 
-            if (!BuilderStyles.BeginSectionFoldout(ref _foldIndexDirs,
-                    $"Index Directories ({ic.indexDirectories.Count})"))
+            if (!BuilderStyles.BeginSectionFoldout(ref _foldIndexDirs, $"Index Directories ({count})"))
                 return;
 
+            EditorGUILayout.HelpBox(
+                "Configure these directories in Project Config -> Asset Directories. They are used for both asset indexing and AI search.",
+                MessageType.Info);
+
             EditorGUI.indentLevel++;
-
-            int removeIdx = -1;
-            for (int i = 0; i < ic.indexDirectories.Count; i++)
+            if (count == 0)
             {
-                EditorGUILayout.BeginHorizontal();
-                ic.indexDirectories[i] = EditorGUILayout.TextField(ic.indexDirectories[i]);
-                if (GUILayout.Button("...", EditorStyles.miniButton, GUILayout.Width(24)))
-                {
-                    var selected = EditorUtility.OpenFolderPanel("Select Index Directory", "Assets", "");
-                    if (!string.IsNullOrEmpty(selected))
-                    {
-                        ic.indexDirectories[i] = ToRelativeAssetPath(selected);
-                        ProjectConfig.Save();
-                    }
-                }
-                if (GUILayout.Button("\u00d7", EditorStyles.miniButton, GUILayout.Width(BuilderStyles.RemoveIconWidth)))
-                    removeIdx = i;
-                EditorGUILayout.EndHorizontal();
+                EditorGUILayout.LabelField("No asset directories configured.", EditorStyles.miniLabel);
             }
-
-            if (removeIdx >= 0)
+            else
             {
-                ic.indexDirectories.RemoveAt(removeIdx);
-                ProjectConfig.Save();
-            }
-
-            EditorGUILayout.BeginHorizontal();
-            GUILayout.FlexibleSpace();
-            if (GUILayout.Button("+ Add Directory", EditorStyles.miniButton, GUILayout.Width(BuilderStyles.AddLabeledWidth)))
-            {
-                var selected = EditorUtility.OpenFolderPanel("Select Index Directory", "Assets", "");
-                if (!string.IsNullOrEmpty(selected))
+                for (int i = 0; i < dirs.Count; i++)
                 {
-                    var relative = ToRelativeAssetPath(selected);
-                    if (!ic.indexDirectories.Contains(relative))
-                    {
-                        ic.indexDirectories.Add(relative);
-                        ProjectConfig.Save();
-                    }
+                    var entry = dirs[i];
+                    if (entry == null || string.IsNullOrWhiteSpace(entry.path)) continue;
+                    EditorGUILayout.LabelField(entry.path + "  [" + entry.role + "]", EditorStyles.miniLabel);
                 }
             }
-            EditorGUILayout.EndHorizontal();
-
             EditorGUI.indentLevel--;
         }
 
@@ -676,18 +657,6 @@ namespace Indey.UIPrefabBuilder.UI
             if (config.indexingConfig == null)
                 config.indexingConfig = new IndexingConfig();
             return config.indexingConfig;
-        }
-
-        private static string ToRelativeAssetPath(string absolutePath)
-        {
-            var dataPath = Application.dataPath.Replace('\\', '/');
-            var selected = absolutePath.Replace('\\', '/');
-
-            if (selected.StartsWith(dataPath))
-                return "Assets" + selected.Substring(dataPath.Length);
-            if (selected.Contains("/Assets"))
-                return "Assets" + selected.Substring(selected.IndexOf("/Assets") + 7);
-            return selected;
         }
 
         #endregion

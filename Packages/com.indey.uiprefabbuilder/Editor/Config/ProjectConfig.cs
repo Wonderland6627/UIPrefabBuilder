@@ -24,8 +24,7 @@ namespace Indey.UIPrefabBuilder.Config
         public ComponentOverrides componentOverrides = new ComponentOverrides();
         public List<string> rules = new List<string>();
         public IndexingConfig indexingConfig = new IndexingConfig();
-        public AssetScopes assetScopes = new AssetScopes();
-        public StyleTokens styleTokens = new StyleTokens();
+        public List<AssetDirectoryEntry> assetDirectories = new List<AssetDirectoryEntry>();
         public List<string> referencePrefabs = new List<string>();
 
         public static string ConfigPath
@@ -55,8 +54,7 @@ namespace Indey.UIPrefabBuilder.Config
                 try
                 {
                     var json = File.ReadAllText(path, Encoding.UTF8);
-                    _current = JsonConvert.DeserializeObject<ProjectConfig>(json) ?? new ProjectConfig();
-                    Normalize(_current);
+                    _current = DeserializeAndMigrate(json);
                     ConsoleLogger.LogVolatile("[ProjectConfig] Loaded from " + path);
                     return;
                 }
@@ -97,6 +95,7 @@ namespace Indey.UIPrefabBuilder.Config
             if (_current == null) return;
             try
             {
+                Normalize(_current);
                 var json = JsonConvert.SerializeObject(_current, Formatting.Indented);
                 File.WriteAllText(path, json, Encoding.UTF8);
                 ConsoleLogger.Log("[ProjectConfig] Exported to " + path);
@@ -117,8 +116,7 @@ namespace Indey.UIPrefabBuilder.Config
             try
             {
                 var json = File.ReadAllText(path, Encoding.UTF8);
-                _current = JsonConvert.DeserializeObject<ProjectConfig>(json) ?? new ProjectConfig();
-                Normalize(_current);
+                _current = DeserializeAndMigrate(json);
                 _loaded = true;
                 ConsoleLogger.Log("[ProjectConfig] Imported from " + path);
             }
@@ -135,6 +133,84 @@ namespace Indey.UIPrefabBuilder.Config
             ConsoleLogger.Log("[ProjectConfig] Reset to defaults");
         }
 
+        private static ProjectConfig DeserializeAndMigrate(string json)
+        {
+            var cfg = JsonConvert.DeserializeObject<ProjectConfig>(json) ?? new ProjectConfig();
+            try
+            {
+                var root = JObject.Parse(json);
+                MigrateLegacyAssetDirectories(cfg, root);
+            }
+            catch (Exception e)
+            {
+                ConsoleLogger.Warning($"[ProjectConfig] Legacy directory migration skipped: {e.Message}");
+            }
+            Normalize(cfg);
+            return cfg;
+        }
+
+        /// <summary>
+        /// Merge legacy <c>assetScopes</c> and <c>indexingConfig.indexDirectories</c> into
+        /// <see cref="assetDirectories"/>. More specific roles win when the same path appears twice.
+        /// </summary>
+        private static void MigrateLegacyAssetDirectories(ProjectConfig cfg, JObject root)
+        {
+            if (cfg == null || root == null) return;
+            if (cfg.assetDirectories == null) cfg.assetDirectories = new List<AssetDirectoryEntry>();
+
+            var merged = new Dictionary<string, AssetDirectoryRole>(StringComparer.OrdinalIgnoreCase);
+
+            void Consider(string path, AssetDirectoryRole role)
+            {
+                var normalized = NormalizeAssetPath(path);
+                if (string.IsNullOrEmpty(normalized)) return;
+                if (!merged.TryGetValue(normalized, out var existing)
+                    || RoleSpecificity(role) > RoleSpecificity(existing))
+                    merged[normalized] = role;
+            }
+
+            foreach (var entry in cfg.assetDirectories)
+            {
+                if (entry == null) continue;
+                Consider(entry.path, entry.role);
+            }
+
+            if (root["assetScopes"] is JObject scopes)
+            {
+                AddPathArray(scopes["commonUiDirectories"], AssetDirectoryRole.CommonUI, Consider);
+                AddPathArray(scopes["commonIconDirectories"], AssetDirectoryRole.CommonIcon, Consider);
+                AddPathArray(scopes["moduleRootDirectories"], AssetDirectoryRole.ModuleRoot, Consider);
+            }
+
+            if (root["indexingConfig"] is JObject indexing)
+                AddPathArray(indexing["indexDirectories"], AssetDirectoryRole.General, Consider);
+
+            var rebuilt = new List<AssetDirectoryEntry>(merged.Count);
+            foreach (var pair in merged)
+            {
+                rebuilt.Add(new AssetDirectoryEntry { path = pair.Key, role = pair.Value });
+            }
+            cfg.assetDirectories = rebuilt;
+        }
+
+        private static void AddPathArray(JToken token, AssetDirectoryRole role, Action<string, AssetDirectoryRole> consider)
+        {
+            if (!(token is JArray arr)) return;
+            foreach (var item in arr)
+                consider(item?.ToString(), role);
+        }
+
+        private static int RoleSpecificity(AssetDirectoryRole role)
+        {
+            switch (role)
+            {
+                case AssetDirectoryRole.CommonUI: return 4;
+                case AssetDirectoryRole.CommonIcon: return 3;
+                case AssetDirectoryRole.ModuleRoot: return 2;
+                default: return 1;
+            }
+        }
+
         private static void Normalize(ProjectConfig cfg)
         {
             if (cfg == null) return;
@@ -144,15 +220,32 @@ namespace Indey.UIPrefabBuilder.Config
             if (cfg.componentOverrides == null) cfg.componentOverrides = new ComponentOverrides();
             if (cfg.rules == null) cfg.rules = new List<string>();
             if (cfg.indexingConfig == null) cfg.indexingConfig = new IndexingConfig();
-            if (cfg.assetScopes == null) cfg.assetScopes = new AssetScopes();
-            if (cfg.styleTokens == null) cfg.styleTokens = new StyleTokens();
+            if (cfg.assetDirectories == null) cfg.assetDirectories = new List<AssetDirectoryEntry>();
             if (cfg.referencePrefabs == null) cfg.referencePrefabs = new List<string>();
             cfg.referencePrefabs = SanitizePathList(cfg.referencePrefabs);
-            foreach (var entry in cfg.prefabMapping)
+            cfg.assetDirectories = SanitizeAssetDirectories(cfg.assetDirectories);
+        }
+
+        private static List<AssetDirectoryEntry> SanitizeAssetDirectories(List<AssetDirectoryEntry> entries)
+        {
+            var cleaned = new List<AssetDirectoryEntry>();
+            if (entries == null) return cleaned;
+            var indexByPath = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in entries)
             {
-                if (entry != null && string.IsNullOrEmpty(entry.usageKind))
-                    entry.usageKind = "SubComponent";
+                if (entry == null) continue;
+                var path = NormalizeAssetPath(entry.path);
+                if (string.IsNullOrEmpty(path)) continue;
+                if (indexByPath.TryGetValue(path, out var existingIndex))
+                {
+                    if (RoleSpecificity(entry.role) > RoleSpecificity(cleaned[existingIndex].role))
+                        cleaned[existingIndex].role = entry.role;
+                    continue;
+                }
+                indexByPath[path] = cleaned.Count;
+                cleaned.Add(new AssetDirectoryEntry { path = path, role = entry.role });
             }
+            return cleaned;
         }
 
         private static List<string> SanitizePathList(List<string> paths)
@@ -177,10 +270,59 @@ namespace Indey.UIPrefabBuilder.Config
                 || componentOverrides.HasOverrides()
                 || rules.Count > 0
                 || !string.IsNullOrEmpty(basicInfo.projectNotes)
-                || (indexingConfig?.indexDirectories?.Count > 0)
-                || (assetScopes != null && assetScopes.HasAny())
-                || (styleTokens != null && styleTokens.HasAny())
+                || (assetDirectories != null && assetDirectories.Count > 0)
                 || HasReferencePrefabs();
+        }
+
+        public List<string> GetAssetDirectoryPaths()
+        {
+            var paths = new List<string>();
+            if (assetDirectories == null) return paths;
+            foreach (var entry in assetDirectories)
+            {
+                if (entry == null) continue;
+                var path = NormalizeAssetPath(entry.path);
+                if (string.IsNullOrEmpty(path)) continue;
+                if (paths.Exists(v => string.Equals(v, path, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                paths.Add(path);
+            }
+            return paths;
+        }
+
+        public List<string> GetAssetDirectoriesByRole(AssetDirectoryRole role)
+        {
+            var paths = new List<string>();
+            if (assetDirectories == null) return paths;
+            foreach (var entry in assetDirectories)
+            {
+                if (entry == null || entry.role != role) continue;
+                var path = NormalizeAssetPath(entry.path);
+                if (string.IsNullOrEmpty(path)) continue;
+                if (paths.Exists(v => string.Equals(v, path, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                paths.Add(path);
+            }
+            return paths;
+        }
+
+        public AssetDirectoryEntry FindBestAssetDirectory(string assetPath)
+        {
+            if (assetDirectories == null || string.IsNullOrEmpty(assetPath)) return null;
+            var normalized = NormalizeAssetPath(assetPath);
+            AssetDirectoryEntry best = null;
+            int bestLen = -1;
+            foreach (var entry in assetDirectories)
+            {
+                if (entry == null) continue;
+                var dir = NormalizeAssetPath(entry.path);
+                if (string.IsNullOrEmpty(dir)) continue;
+                if (!normalized.StartsWith(dir, StringComparison.OrdinalIgnoreCase)) continue;
+                if (dir.Length <= bestLen) continue;
+                best = entry;
+                bestLen = dir.Length;
+            }
+            return best;
         }
 
         public string BuildPromptSection()
@@ -223,13 +365,10 @@ namespace Indey.UIPrefabBuilder.Config
             if (prefabMapping.Count > 0)
             {
                 sb.AppendLine("### Prefab Mapping (INSTANTIATE instead of creating from scratch)");
-                sb.AppendLine("When encountering these UI elements, use `instantiate_prefab` with the specified path instead of building from scratch.");
-                sb.AppendLine("usageKind=SubComponent may be instantiated even in New mode. PageTemplate/ReferenceOnly must not replace the new root in New mode.");
+                sb.AppendLine("All entries below are reusable sub-component prefabs. When encountering these UI elements, use `instantiate_prefab` with the specified path instead of building from scratch (allowed in New mode too).");
                 foreach (var entry in prefabMapping)
                 {
                     sb.Append($"- {entry.role} → {entry.prefabPath}");
-                    if (!string.IsNullOrEmpty(entry.usageKind))
-                        sb.Append($" [{entry.usageKind}]");
                     if (!string.IsNullOrEmpty(entry.description))
                         sb.Append($" ({entry.description})");
                     sb.AppendLine();
@@ -237,34 +376,20 @@ namespace Indey.UIPrefabBuilder.Config
                 sb.AppendLine();
             }
 
-            if (assetScopes != null && assetScopes.HasAny())
+            var hasDirectories = assetDirectories != null && assetDirectories.Exists(e => e != null && !string.IsNullOrWhiteSpace(e.path));
+            var taskScope = PlanWorkingMemory.TaskAssetScope;
+            if (hasDirectories || !string.IsNullOrEmpty(taskScope))
             {
-                sb.AppendLine("### Asset Scopes (search these first)");
-                AppendScopeList(sb, "Common UI", assetScopes.commonUiDirectories);
-                AppendScopeList(sb, "Common Icons", assetScopes.commonIconDirectories);
-                AppendScopeList(sb, "Module Roots", assetScopes.moduleRootDirectories);
-                if (!string.IsNullOrEmpty(PlanWorkingMemory.TaskAssetScope))
-                    sb.AppendLine("- This task's module directory: " + PlanWorkingMemory.TaskAssetScope);
-                sb.AppendLine();
-            }
-
-            if (styleTokens != null && styleTokens.HasAny())
-            {
-                sb.AppendLine("### Style Tokens");
-                if (!string.IsNullOrEmpty(styleTokens.defaultCnFont))
-                    sb.AppendLine("- Default CN font: " + styleTokens.defaultCnFont);
-                if (!string.IsNullOrEmpty(styleTokens.defaultEnFont))
-                    sb.AppendLine("- Default EN font: " + styleTokens.defaultEnFont);
-                if (styleTokens.titleFontSize > 0)
-                    sb.AppendLine($"- Font size ladder: title={styleTokens.titleFontSize}, header={styleTokens.headerFontSize}, body={styleTokens.bodyFontSize}, caption={styleTokens.captionFontSize}");
-                if (!string.IsNullOrEmpty(styleTokens.defaultOutlineColor))
-                    sb.AppendLine($"- Default outline: {styleTokens.defaultOutlineColor} width={styleTokens.defaultOutlineWidth}");
-                if (!string.IsNullOrEmpty(styleTokens.maskColor))
-                    sb.AppendLine("- Mask color: " + styleTokens.maskColor);
-                if (!string.IsNullOrEmpty(styleTokens.titleColor))
-                    sb.AppendLine("- Title color: " + styleTokens.titleColor);
-                if (!string.IsNullOrEmpty(styleTokens.bodyColor))
-                    sb.AppendLine("- Body color: " + styleTokens.bodyColor);
+                sb.AppendLine("### Asset Directories (search these first)");
+                if (hasDirectories)
+                {
+                    AppendScopeList(sb, "Common UI", GetAssetDirectoriesByRole(AssetDirectoryRole.CommonUI));
+                    AppendScopeList(sb, "Common Icons", GetAssetDirectoriesByRole(AssetDirectoryRole.CommonIcon));
+                    AppendScopeList(sb, "Module Roots", GetAssetDirectoriesByRole(AssetDirectoryRole.ModuleRoot));
+                    AppendScopeList(sb, "General", GetAssetDirectoriesByRole(AssetDirectoryRole.General));
+                }
+                if (!string.IsNullOrEmpty(taskScope))
+                    sb.AppendLine("- This task's module directory: " + taskScope);
                 sb.AppendLine();
             }
 
@@ -371,8 +496,7 @@ namespace Indey.UIPrefabBuilder.Config
                 {
                     ["role"] = p.role,
                     ["prefabPath"] = p.prefabPath,
-                    ["description"] = p.description ?? "",
-                    ["usageKind"] = string.IsNullOrEmpty(p.usageKind) ? "SubComponent" : p.usageKind
+                    ["description"] = p.description ?? ""
                 });
             }
             obj["prefabMapping"] = prefabs;
@@ -393,14 +517,20 @@ namespace Indey.UIPrefabBuilder.Config
                 rulesArr.Add(r);
             obj["rules"] = rulesArr;
 
-            if (assetScopes != null)
+            var dirs = new Newtonsoft.Json.Linq.JArray();
+            if (assetDirectories != null)
             {
-                obj["assetScopes"] = JObject.FromObject(assetScopes);
+                foreach (var entry in assetDirectories)
+                {
+                    if (entry == null || string.IsNullOrWhiteSpace(entry.path)) continue;
+                    dirs.Add(new Newtonsoft.Json.Linq.JObject
+                    {
+                        ["path"] = NormalizeAssetPath(entry.path),
+                        ["role"] = entry.role.ToString()
+                    });
+                }
             }
-            if (styleTokens != null)
-            {
-                obj["styleTokens"] = JObject.FromObject(styleTokens);
-            }
+            obj["assetDirectories"] = dirs;
             obj["referencePrefabs"] = new Newtonsoft.Json.Linq.JArray(SanitizePathList(referencePrefabs));
 
             return obj.ToString();
@@ -422,15 +552,13 @@ namespace Indey.UIPrefabBuilder.Config
             foreach (var entry in prefabMapping)
             {
                 if (entry == null || string.IsNullOrEmpty(entry.prefabPath)) continue;
-                if (!string.Equals(NormalizeAssetPath(entry.prefabPath), NormalizeAssetPath(path), StringComparison.OrdinalIgnoreCase))
-                    continue;
-                var kind = string.IsNullOrEmpty(entry.usageKind) ? "SubComponent" : entry.usageKind;
-                return string.Equals(kind, "SubComponent", StringComparison.OrdinalIgnoreCase);
+                if (string.Equals(NormalizeAssetPath(entry.prefabPath), NormalizeAssetPath(path), StringComparison.OrdinalIgnoreCase))
+                    return true;
             }
             return false;
         }
 
-        private static string NormalizeAssetPath(string path)
+        internal static string NormalizeAssetPath(string path)
         {
             return (path ?? "").Replace('\\', '/').Trim();
         }
@@ -472,47 +600,21 @@ namespace Indey.UIPrefabBuilder.Config
         public string role = "";
         public string prefabPath = "";
         public string description = "";
-        /// <summary>SubComponent, PageTemplate, or ReferenceOnly. Empty defaults to SubComponent.</summary>
-        public string usageKind = "SubComponent";
+    }
+
+    public enum AssetDirectoryRole
+    {
+        General = 0,
+        CommonUI = 1,
+        CommonIcon = 2,
+        ModuleRoot = 3
     }
 
     [Serializable]
-    public class AssetScopes
+    public class AssetDirectoryEntry
     {
-        public List<string> commonUiDirectories = new List<string>();
-        public List<string> commonIconDirectories = new List<string>();
-        public List<string> moduleRootDirectories = new List<string>();
-
-        public bool HasAny()
-        {
-            return (commonUiDirectories != null && commonUiDirectories.Count > 0)
-                || (commonIconDirectories != null && commonIconDirectories.Count > 0)
-                || (moduleRootDirectories != null && moduleRootDirectories.Count > 0);
-        }
-    }
-
-    [Serializable]
-    public class StyleTokens
-    {
-        public string defaultCnFont = "";
-        public string defaultEnFont = "";
-        public int titleFontSize;
-        public int headerFontSize;
-        public int bodyFontSize;
-        public int captionFontSize;
-        public string defaultOutlineColor = "";
-        public float defaultOutlineWidth;
-        public string maskColor = "";
-        public string titleColor = "";
-        public string bodyColor = "";
-
-        public bool HasAny()
-        {
-            return !string.IsNullOrEmpty(defaultCnFont)
-                || !string.IsNullOrEmpty(defaultEnFont)
-                || titleFontSize > 0 || headerFontSize > 0 || bodyFontSize > 0 || captionFontSize > 0
-                || !string.IsNullOrEmpty(maskColor) || !string.IsNullOrEmpty(titleColor);
-        }
+        public string path = "";
+        public AssetDirectoryRole role = AssetDirectoryRole.General;
     }
 
     [Serializable]

@@ -120,7 +120,7 @@ namespace Indey.UIPrefabBuilder.Indexing
             var root = ProjectRoot;
             // An empty list means "not configured", not "index nothing" — without this fallback a
             // rebuild silently scans zero files and every visual sprite match comes back empty.
-            var dirsCopy = new List<string>(config.indexDirectories ?? new List<string>());
+            var dirsCopy = ProjectConfig.Current?.GetAssetDirectoryPaths() ?? new List<string>();
             if (dirsCopy.Count == 0) dirsCopy.Add("Assets");
             var ignoresCopy = new List<string>(config.ignorePatterns ?? new List<string>());
 
@@ -284,7 +284,7 @@ namespace Indey.UIPrefabBuilder.Indexing
         {
             var results = new List<string>();
             var assetsDir = Path.Combine(projectRoot, "Assets");
-            var tempConfig = new IndexingConfig { indexDirectories = dirs, ignorePatterns = ignorePatterns };
+            var tempConfig = new IndexingConfig { ignorePatterns = ignorePatterns };
 
             foreach (var relDir in dirs)
             {

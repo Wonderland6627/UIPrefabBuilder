@@ -166,6 +166,8 @@ namespace Indey.UIPrefabBuilder.Core
         {
             _toolRegistry.Rebuild();
             _lastToolDefinitions = null;
+            _taskPromptTokens = 0;
+            _taskCompletionTokens = 0;
             RebuildSystemPrompt();
             RecalculateContextUsage();
         }
@@ -178,7 +180,12 @@ namespace Indey.UIPrefabBuilder.Core
         {
             if (_lastToolDefinitions == null)
                 _lastToolDefinitions = _toolRegistry.DefinitionsFor(PrefabWorkflowContext.Mode);
-            LatestContextUsage = ContextUsageTracker.Build(_history.Messages, _lastToolDefinitions, _settings);
+            LatestContextUsage = ContextUsageTracker.Build(
+                _history.Messages,
+                _lastToolDefinitions,
+                _settings,
+                _taskPromptTokens,
+                _taskCompletionTokens);
         }
 
         public void StartTask(string msg)

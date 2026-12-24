@@ -29,7 +29,8 @@ namespace Indey.UIPrefabBuilder.UI
         {
             var snapshot = Current();
             int rows = snapshot?.Categories != null ? snapshot.Categories.Count : 6;
-            float height = 16f + 22f + 10f + BarHeight + 12f + rows * RowHeight + 36f;
+            float taskRow = snapshot != null && snapshot.TaskTotalTokens > 0 ? 26f : 0f;
+            float height = 16f + 22f + 10f + BarHeight + 12f + rows * RowHeight + taskRow + 36f;
             return new Vector2(WindowWidth, height);
         }
 
@@ -60,6 +61,20 @@ namespace Indey.UIPrefabBuilder.UI
             {
                 foreach (var category in snapshot.Categories)
                     DrawCategoryRow(category);
+            }
+
+            if (snapshot.TaskTotalTokens > 0)
+            {
+                GUILayout.Space(4f);
+                var sep = GUILayoutUtility.GetRect(1f, 1f, GUILayout.ExpandWidth(true));
+                EditorGUI.DrawRect(sep, BarTrack);
+                GUILayout.Space(4f);
+                EditorGUILayout.BeginHorizontal();
+                GUILayout.Label("Task total", EditorStyles.boldLabel);
+                GUILayout.FlexibleSpace();
+                var summary = $"{ContextUsageSnapshot.FormatTokens(snapshot.TaskTotalTokens)} (in {ContextUsageSnapshot.FormatTokens(snapshot.TaskPromptTokens)} / out {ContextUsageSnapshot.FormatTokens(snapshot.TaskCompletionTokens)})";
+                GUILayout.Label(summary, EditorStyles.miniLabel);
+                EditorGUILayout.EndHorizontal();
             }
 
             GUILayout.Space(4f);

@@ -29,6 +29,9 @@ namespace Indey.UIPrefabBuilder.Core
         public int LimitTokens;
         public bool FromApi;
         public bool CategoriesScaled;
+        public int TaskPromptTokens;
+        public int TaskCompletionTokens;
+        public int TaskTotalTokens => TaskPromptTokens + TaskCompletionTokens;
         public List<ContextUsageCategory> Categories = new List<ContextUsageCategory>();
 
         public float FillRatio
@@ -139,12 +142,27 @@ namespace Indey.UIPrefabBuilder.Core
         public static ContextUsageSnapshot Build(
             IReadOnlyList<ChatMessage> messages,
             JArray tools,
-            BuilderSettings settings)
+            BuilderSettings settings,
+            int taskPromptTokens = 0,
+            int taskCompletionTokens = 0)
         {
             var snapshot = new ContextUsageSnapshot
             {
-                LimitTokens = ResolveContextWindow(settings)
+                LimitTokens = ResolveContextWindow(settings),
+                TaskPromptTokens = Math.Max(0, taskPromptTokens),
+                TaskCompletionTokens = Math.Max(0, taskCompletionTokens)
             };
+
+            if (snapshot.TaskTotalTokens == 0 && messages != null)
+            {
+                for (int i = 0; i < messages.Count; i++)
+                {
+                    var msg = messages[i];
+                    if (msg == null || msg.Role != ChatRole.Assistant) continue;
+                    if (msg.PromptTokens > 0) snapshot.TaskPromptTokens += msg.PromptTokens;
+                    if (msg.CompletionTokens > 0) snapshot.TaskCompletionTokens += msg.CompletionTokens;
+                }
+            }
 
             var buckets = new int[6];
             EstimateMessages(messages, buckets);

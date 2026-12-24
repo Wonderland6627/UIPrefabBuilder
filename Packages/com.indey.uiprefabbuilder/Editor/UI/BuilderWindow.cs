@@ -81,6 +81,8 @@ namespace Indey.UIPrefabBuilder.UI
         private GUIStyle _toolCallLabel, _toolCallHeader;
         private GUIStyle _codeTitle, _codeBody, _codeNote;
         private float _centerWidth;
+        [NonSerialized] private Rect _centerRect;
+        [NonSerialized] private Rect _contextUsageButtonRect;
         private GUIStyle _markdownBody, _codeBlockStyle;
         private GUIStyle _inputStyle, _statusLabel, _elapsedLabel;
         private bool _stylesInit;
@@ -310,6 +312,7 @@ namespace Indey.UIPrefabBuilder.UI
         private void DrawCenterPanel(Rect rect)
         {
             _centerWidth = rect.width;
+            _centerRect = rect;
             GUILayout.BeginArea(rect);
             try
             {
@@ -999,6 +1002,8 @@ namespace Indey.UIPrefabBuilder.UI
             DrawWorkflowMode(isRunning || _pendingPlan != null);
             DrawReviewPlanToggle(isRunning || _pendingPlan != null);
             GUILayout.FlexibleSpace();
+            DrawContextUsageButton();
+            GUILayout.Space(4);
             if (isRunning)
             {
                 if (GUILayout.Button("Stop", EditorStyles.miniButton, GUILayout.Width(55))) StopTask();
@@ -1324,8 +1329,6 @@ namespace Indey.UIPrefabBuilder.UI
             if (_agent != null && _agent.Phase != AgentPhase.Idle)
                 GUILayout.Label(_agent.PipelineStatusLine, _statusLabel);
             GUILayout.Space(4);
-            DrawContextUsageButton();
-            GUILayout.Space(6);
             GUILayout.Label($"Msgs: {_agent?.History?.Count ?? 0}", _statusLabel);
             GUILayout.Space(4);
             if (GUILayout.Button("Clear", EditorStyles.miniButton, GUILayout.Width(42))) ClearChat();
@@ -1356,6 +1359,7 @@ namespace Indey.UIPrefabBuilder.UI
             _agent.RecalculateContextUsage();
             _chatScroll.y = float.MaxValue;
             _needsRepaint = true;
+            Repaint();
         }
 
         private void ResetPlanContext()
@@ -1381,14 +1385,22 @@ namespace Indey.UIPrefabBuilder.UI
                 GUI.contentColor = BuilderStyles.Warning;
 
             var label = usage.FormatCompact();
-            if (GUILayout.Button(new GUIContent(label, "Show context usage breakdown"), EditorStyles.miniButton))
+            bool clicked = GUILayout.Button(new GUIContent(label, "Show context usage breakdown"), EditorStyles.miniButton);
+            var lastRect = GUILayoutUtility.GetLastRect();
+            if (Event.current.type == EventType.Repaint)
+                _contextUsageButtonRect = lastRect;
+            if (clicked)
             {
-                var activator = GUILayoutUtility.GetLastRect();
-                PopupWindow.Show(activator, new ContextUsagePopup(() =>
+                var popup = new ContextUsagePopup(() =>
                 {
                     _agent?.RecalculateContextUsage();
                     return _agent?.LatestContextUsage;
-                }));
+                });
+                var popupSize = popup.GetWindowSize();
+                float anchorX = Mathf.Max(8f, _centerRect.width - popupSize.x - 8f);
+                float bottomY = _contextUsageButtonRect.y > 0f ? _contextUsageButtonRect.y - 4f : _centerRect.height - 32f;
+                float anchorY = Mathf.Max(8f, bottomY - popupSize.y);
+                PopupWindow.Show(new Rect(anchorX, anchorY, popupSize.x, 0f), popup);
             }
             GUI.contentColor = prev;
         }
@@ -1685,13 +1697,15 @@ namespace Indey.UIPrefabBuilder.UI
             _bubbles.Clear();
             InvalidateBubbleLayouts();
             SessionAssetChanges.Clear();
+            DesignImageContext.Clear();
             _agent.History.Clear();
             _agent.Refresh();
             _agent.RecalculateContextUsage();
             _sessions.NewSession();
-            DesignImageContext.Clear();
             ResetTurnTimer();
             ResetActivityClocks();
+            _needsRepaint = true;
+            Repaint();
             ConsoleLogger.LogVolatile("New chat session created");
         }
 
@@ -1701,12 +1715,14 @@ namespace Indey.UIPrefabBuilder.UI
             ResetPlanContext();
             _bubbles.Clear();
             InvalidateBubbleLayouts();
+            DesignImageContext.Clear();
             _agent?.History?.Clear();
             _agent?.Refresh();
             _agent?.RecalculateContextUsage();
-            DesignImageContext.Clear();
             ResetTurnTimer();
             ResetActivityClocks();
+            _needsRepaint = true;
+            Repaint();
         }
 
         private void ExportChat()

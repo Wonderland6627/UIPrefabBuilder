@@ -201,14 +201,16 @@ namespace Indey.UIPrefabBuilder.UI
             if (history == null || history.Count <= 1) return;
             var previous = ReadSession(_currentId, out var previousStem);
             var messages = history.Messages.Select(ToSerializedMessage).ToList();
+            var title = ResolveSavedTitle(previous);
+            var desired = ResolveUniqueStem(MakeStorageName(title, _currentId), _currentId);
             var session = new ChatSession
             {
                 SessionId = _currentId,
-                Title = ResolveSavedTitle(previous),
+                Title = title,
                 TitleLocked = previous != null && previous.TitleLocked,
-                StorageName = previous?.StorageName,
+                StorageName = desired,
                 CreatedAt = previous?.CreatedAt ?? DateTime.Now,
-                UpdatedAt = DateTime.Now,
+                UpdatedAt = previous?.UpdatedAt ?? DateTime.Now,
                 SchemaVersion = 2,
                 Outline = BuildOutline(messages),
                 Messages = messages,
@@ -221,12 +223,28 @@ namespace Indey.UIPrefabBuilder.UI
                 }).ToList(),
                 DesignMeasurements = CaptureDesignMeasurements()
             };
+            if (IsUnchanged(previous, previousStem, session, desired))
+            {
+                EditorPrefs.SetString("UIPrefabBuilder_LastSession", _currentId);
+                return;
+            }
+            session.UpdatedAt = DateTime.Now;
             WriteSession(session, previousStem);
-            var desired = session.StorageName;
             SessionImageArchive.RewriteHistory(history, previous?.StorageName, desired);
             SessionImageArchive.RewriteHistory(history, previousStem, desired);
             SessionImageArchive.RewriteHistory(history, _currentId, desired);
             EditorPrefs.SetString("UIPrefabBuilder_LastSession", _currentId);
+        }
+
+        private static bool IsUnchanged(ChatSession previous, string previousStem, ChatSession current, string desiredStem)
+        {
+            if (previous == null) return false;
+            if (!string.Equals(previousStem, desiredStem, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!string.Equals(previous.StorageName, desiredStem, StringComparison.Ordinal)) return false;
+            return string.Equals(
+                JsonConvert.SerializeObject(previous),
+                JsonConvert.SerializeObject(current),
+                StringComparison.Ordinal);
         }
 
         public void RestoreLastSession(MessageHistory history, List<ChatBubble> bubbles)

@@ -879,7 +879,11 @@ namespace Indey.UIPrefabBuilder.Core
                 try
                 {
                     var json = JObject.Parse(data);
-                    var choice = json["choices"]?[0];
+                    ReadUsage(json["usage"] as JObject, ref promptTokens, ref completionTokens, ref reasoningTokens);
+
+                    var choices = json["choices"] as JArray;
+                    if (choices == null || choices.Count == 0) continue;
+                    var choice = choices[0];
                     if (choice == null) continue;
 
                     var delta = choice["delta"];
@@ -940,8 +944,6 @@ namespace Indey.UIPrefabBuilder.Core
                                 info.ContinuityJson = callExtra.ToString(Formatting.None);
                         }
                     }
-
-                    ReadUsage(json["usage"] as JObject, ref promptTokens, ref completionTokens, ref reasoningTokens);
                 }
                 catch (Exception e)
                 {

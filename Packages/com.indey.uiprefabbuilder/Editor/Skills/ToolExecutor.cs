@@ -226,6 +226,10 @@ namespace Indey.UIPrefabBuilder.Skills
                 case "search_sprites_by_text_batch": return DoSearchSpritesByTextBatch(args);
                 case "rebuild_asset_index": return DoRebuildAssetIndex(args);
                 case "get_index_status": return DoGetIndexStatus(args);
+                case "inspect_prefab_summary": return PlanPhaseTools.InspectPrefabSummary(args);
+                case "preview_sprites_sheet": return PlanPhaseTools.PreviewSpritesSheet(args);
+                case "submit_ui_plan": return PlanPhaseTools.SubmitUiPlan(args);
+                case "get_ui_state_digest": return PlanPhaseTools.GetUiStateDigest(args);
                 default: return Error($"Unknown tool: {toolName}");
             }
         }
@@ -1852,8 +1856,11 @@ namespace Indey.UIPrefabBuilder.Skills
             var path = Str(args, "path");
             if (PrefabWorkflowContext.Mode == PrefabWorkflowMode.New)
             {
-                return Error("MODE BLOCKED: New mode builds a new UI root and cannot instantiate an existing prefab. " +
-                    "Use create_batch or the create_* tools instead.");
+                if (!ProjectConfig.Current.IsSubComponentPrefab(path))
+                {
+                    return Error("MODE BLOCKED: New mode can only instantiate prefabs marked usageKind=SubComponent in Project Config. " +
+                        "Do not instantiate a page/template prefab as the new root. Use create_batch for the page itself.");
+                }
             }
             if (PrefabWorkflowContext.Mode == PrefabWorkflowMode.Modify)
             {
@@ -3634,6 +3641,41 @@ namespace Indey.UIPrefabBuilder.Skills
                 "prefer a plain color-tinted Image as an honest fallback, and mention in your final summary that no confident asset was found for this element.";
         }
 
+        private static SpriteRerankQuery BuildRerankQuery(JObject args, JObject regionObj, float width, float height, int cropW, int cropH)
+        {
+            var role = regionObj?["role"]?.ToString() ?? args?["role"]?.ToString();
+            var scope = args?["preferredScope"]?.ToString();
+            if (string.IsNullOrEmpty(scope))
+                scope = PlanWorkingMemory.TaskAssetScope;
+            var label = regionObj?["label"]?.ToString() ?? args?["label"]?.ToString();
+            bool sliced = string.Equals(role, "bg", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(role, "header", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(role, "frame", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(role, "button", StringComparison.OrdinalIgnoreCase);
+            return new SpriteRerankQuery
+            {
+                Role = role,
+                Label = label,
+                PreferredScope = scope,
+                RegionAspect = height > 0.0001f ? width / height : 0f,
+                RegionPixelWidth = cropW,
+                RegionPixelHeight = cropH,
+                PreferSliced = sliced
+            };
+        }
+
+        private static void AttachSmallRegionHints(JObject resultObj, int cropW, int cropH, string label)
+        {
+            if (resultObj == null) return;
+            if (cropW >= 32 && cropH >= 32) return;
+            resultObj["smallRegion"] = true;
+            resultObj["cropPixelSize"] = cropW + "x" + cropH;
+            var fallback = SpriteMatchReranker.FilenameFallback(label, 6);
+            if (fallback.Count > 0)
+                resultObj["filenameCandidates"] = new JArray(fallback);
+            resultObj["_hint"] = "This crop is smaller than 32px, so CLIP scores are down-weighted. Preview candidates with preview_sprites_sheet before applying a sprite.";
+        }
+
         private static JArray BuildMatchArray(List<MatchResult> matches)
         {
             var arr = new JArray();
@@ -3987,13 +4029,15 @@ namespace Indey.UIPrefabBuilder.Skills
             if (tex == null) return Error(error);
 
             byte[] cropBytes;
-            try { cropBytes = CropTextureNormalized(tex, x, y, width, height, out _, out _); }
+            int cropW, cropH;
+            try { cropBytes = CropTextureNormalized(tex, x, y, width, height, out cropW, out cropH); }
             finally { UnityEngine.Object.DestroyImmediate(tex); }
 
             if (cropBytes == null)
                 return Error("Failed to crop the design mockup region. Check that x/y/width/height are within 0-1.");
 
-            var results = indexer.QueryByImage(cropBytes, topK);
+            var results = indexer.QueryByImage(cropBytes, Math.Max(topK * 3, 12));
+            results = SpriteMatchReranker.Rerank(results, BuildRerankQuery(args, null, width, height, cropW, cropH), topK);
             if (results == null || results.Count == 0)
                 return new JObject { ["success"] = true, ["count"] = 0, ["matches"] = new JArray(),
                     ["message"] = "No matching sprites found for this region." }.ToString();
@@ -4007,6 +4051,7 @@ namespace Indey.UIPrefabBuilder.Skills
                 ["count"] = filtered.Count,
                 ["matches"] = regionMatchArr
             };
+            AttachSmallRegionHints(regionMatchResult, cropW, cropH, Str(args, "label", null));
             AddLowConfidenceHintIfNeeded(regionMatchResult, regionMatchArr, "score", ImageMatchConfidentScore, "image");
             return regionMatchResult.ToString();
         }
@@ -4101,12 +4146,16 @@ namespace Indey.UIPrefabBuilder.Skills
 
                     var topK = regionObj["topK"] != null ? (int)regionObj["topK"] : 5;
 
-                    var cropBytes = CropTextureNormalized(tex, x, y, width, height, out _, out _);
-                    var results = cropBytes != null ? indexer.QueryByImage(cropBytes, topK) : null;
+                    int cropW, cropH;
+                    var cropBytes = CropTextureNormalized(tex, x, y, width, height, out cropW, out cropH);
+                    var results = cropBytes != null ? indexer.QueryByImage(cropBytes, Math.Max(topK * 3, 12)) : null;
+                    results = SpriteMatchReranker.Rerank(results, BuildRerankQuery(args, regionObj, width, height, cropW, cropH), topK);
 
                     if (results == null || results.Count == 0)
                     {
-                        resultsArr.Add(new JObject { ["label"] = label, ["count"] = 0, ["matches"] = new JArray() });
+                        var empty = new JObject { ["label"] = label, ["count"] = 0, ["matches"] = new JArray() };
+                        AttachSmallRegionHints(empty, cropW, cropH, label);
+                        resultsArr.Add(empty);
                         continue;
                     }
 
@@ -4119,6 +4168,7 @@ namespace Indey.UIPrefabBuilder.Skills
                         ["count"] = filtered.Count,
                         ["matches"] = regionMatchArr
                     };
+                    AttachSmallRegionHints(regionResultObj, cropW, cropH, label);
                     AddLowConfidenceHintIfNeeded(regionResultObj, regionMatchArr, "score", ImageMatchConfidentScore, "image");
                     resultsArr.Add(regionResultObj);
                 }

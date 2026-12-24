@@ -16,12 +16,17 @@ namespace Indey.UIPrefabBuilder.Indexing
         public string contentHash;
         public long timestamp;
         public int vectorOffset;
+        public int width;
+        public int height;
+        public float aspectRatio;
+        public bool hasBorder;
+        public string scopeTag;
     }
 
     [Serializable]
     internal class IndexMetaFile
     {
-        public int version = 1;
+        public int version = 2;
         public int dimension = EmbeddingService.Dimension;
         public int count;
         public List<AssetIndexEntry> entries = new List<AssetIndexEntry>();
@@ -99,6 +104,9 @@ namespace Indey.UIPrefabBuilder.Indexing
                 LastBuildTimestamp = _entries.Count > 0
                     ? _entries.Max(e => e.timestamp) : 0;
 
+                foreach (var entry in _entries)
+                    SpriteMatchReranker.FillMetadata(entry);
+
                 IsLoaded = true;
                 ConsoleLogger.LogVolatile($"[VectorStore] Loaded {_entries.Count} entries ({_dimension}D).");
             }
@@ -127,7 +135,7 @@ namespace Indey.UIPrefabBuilder.Indexing
 
                 var meta = new IndexMetaFile
                 {
-                    version = 1,
+                    version = 2,
                     dimension = _dimension,
                     count = _entries.Count,
                     entries = _entries
@@ -156,6 +164,7 @@ namespace Indey.UIPrefabBuilder.Indexing
                 entry.contentHash = contentHash;
                 entry.timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 Array.Copy(vector, 0, _vectorMatrix, entry.vectorOffset * _dimension, _dimension);
+                SpriteMatchReranker.FillMetadata(entry);
             }
             else
             {
@@ -170,6 +179,7 @@ namespace Indey.UIPrefabBuilder.Indexing
                     timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
                     vectorOffset = offset
                 };
+                SpriteMatchReranker.FillMetadata(entry);
                 _entries.Add(entry);
                 Array.Copy(vector, 0, _vectorMatrix, offset * _dimension, _dimension);
             }
@@ -195,6 +205,12 @@ namespace Indey.UIPrefabBuilder.Indexing
         public bool Contains(string assetPath)
         {
             return _entries.Any(e => e.assetPath == assetPath);
+        }
+
+        public AssetIndexEntry Find(string assetPath)
+        {
+            if (string.IsNullOrEmpty(assetPath)) return null;
+            return _entries.Find(e => string.Equals(e.assetPath, assetPath, StringComparison.OrdinalIgnoreCase));
         }
 
         /// <summary>

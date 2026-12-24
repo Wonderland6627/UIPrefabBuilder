@@ -69,6 +69,8 @@ namespace Indey.UIPrefabBuilder.Core
         /// The model still receives it as a user turn; the chat view draws it as a directive.
         /// </summary>
         public bool Injected;
+        /// <summary>Pinned working-memory block (execution plan / measurements). Trim must keep it.</summary>
+        public bool WorkingMemory;
 
         public bool HasMultimodalContent => ContentParts != null && ContentParts.Count > 0;
 
@@ -90,6 +92,7 @@ namespace Indey.UIPrefabBuilder.Core
         private const int MaxMessages = 80;
         private const int SoftLimit = 50;
         private const int MaxToolResultChars = 2000;
+        private const int MaxStructuredToolResultChars = 6000;
         private const int ProtectRecentMessages = 18;
 
         public IReadOnlyList<ChatMessage> Messages => _messages;
@@ -141,6 +144,29 @@ namespace Indey.UIPrefabBuilder.Core
                     return "这份会话缺少与工具结果对应的调用参数，只能查看，不能继续任务。";
             }
             return null;
+        }
+
+        public void UpsertWorkingMemory(string content)
+        {
+            if (string.IsNullOrWhiteSpace(content)) return;
+            for (int i = 0; i < _messages.Count; i++)
+            {
+                if (!_messages[i].WorkingMemory) continue;
+                _messages[i].Content = content;
+                _messages[i].ArchiveContent = content;
+                Stamp(_messages[i]);
+                return;
+            }
+
+            var msg = new ChatMessage(ChatRole.User, content)
+            {
+                ArchiveContent = content,
+                Injected = true,
+                WorkingMemory = true
+            };
+            Stamp(msg);
+            int insertAt = _messages.Count > 0 && _messages[0].Role == ChatRole.System ? 1 : 0;
+            _messages.Insert(insertAt, msg);
         }
 
         public void SetSystemPrompt(string prompt)
@@ -309,7 +335,7 @@ namespace Indey.UIPrefabBuilder.Core
             int degraded = 0;
             for (int i = 0; i < _messages.Count; i++)
             {
-                if (i == latestScreenshot || _messages[i].PinImage) continue;
+                if (i == latestScreenshot || _messages[i].PinImage || _messages[i].WorkingMemory) continue;
                 if (ReplaceDataImages(_messages[i])) degraded++;
             }
 
@@ -366,13 +392,27 @@ namespace Indey.UIPrefabBuilder.Core
                 var obj = Newtonsoft.Json.Linq.JObject.Parse(result);
                 StripLargeStringFields(obj);
 
-                var compactVisualResult = CompactVisualSearchResult(obj, maxChars);
+                var compactVisualResult = CompactVisualSearchResult(obj, MaxStructuredToolResultChars);
                 if (compactVisualResult != null)
                     return compactVisualResult;
+
+                var compactPreview = CompactPreviewLegend(obj);
+                if (compactPreview != null)
+                    return compactPreview;
+
+                var compactConfig = CompactProjectConfig(obj);
+                if (compactConfig != null)
+                    return compactConfig;
+
+                var compactGlob = CompactGlobBatchResult(obj);
+                if (compactGlob != null)
+                    return compactGlob;
 
                 TrimJsonArray(obj, "assets", 20);
                 TrimJsonArray(obj, "elements", 20);
                 TrimJsonArray(obj, "names", 200);
+                TrimJsonArray(obj, "sprites", 24);
+                TrimJsonArray(obj, "legend", 24);
 
                 var hierarchy = obj["hierarchy"]?.ToString();
                 if (hierarchy != null && hierarchy.Length > maxChars / 2)
@@ -380,6 +420,8 @@ namespace Indey.UIPrefabBuilder.Core
 
                 var json = obj.ToString(Newtonsoft.Json.Formatting.None);
                 if (json.Length <= maxChars) return json;
+                if (json.Length <= MaxStructuredToolResultChars && IsStructuredPlanningPayload(obj))
+                    return json;
 
                 var preserved = PreserveStructuredPayload(obj);
                 if (preserved != null) return preserved;
@@ -465,7 +507,203 @@ namespace Indey.UIPrefabBuilder.Core
                 return mapped.ToString(Newtonsoft.Json.Formatting.None);
             }
 
+            var preview = CompactPreviewLegend(obj);
+            if (preview != null) return preview;
+
+            var config = CompactProjectConfig(obj);
+            if (config != null) return config;
+
+            var glob = CompactGlobBatchResult(obj);
+            if (glob != null) return glob;
+
+            if (obj["path"] != null && obj["sprites"] is Newtonsoft.Json.Linq.JArray)
+            {
+                var prefab = new Newtonsoft.Json.Linq.JObject();
+                CopyJsonField(prefab, obj, "success");
+                CopyJsonField(prefab, obj, "path");
+                CopyJsonField(prefab, obj, "hierarchy");
+                CopyJsonField(prefab, obj, "sprites");
+                CopyJsonField(prefab, obj, "fonts");
+                var prefabJson = prefab.ToString(Newtonsoft.Json.Formatting.None);
+                if (prefabJson.Length <= MaxStructuredToolResultChars) return prefabJson;
+            }
+
             return null;
+        }
+
+        private static bool IsStructuredPlanningPayload(Newtonsoft.Json.Linq.JObject obj)
+        {
+            if (obj == null) return false;
+            if (obj["legend"] is Newtonsoft.Json.Linq.JArray) return true;
+            if (obj["config"] is Newtonsoft.Json.Linq.JObject) return true;
+            if (obj["results"] is Newtonsoft.Json.Linq.JObject) return true;
+            if (obj["path"] != null && obj["sprites"] is Newtonsoft.Json.Linq.JArray) return true;
+            if (obj["results"] is Newtonsoft.Json.Linq.JArray results && results.Any(IsVisualSearchResultItem))
+                return true;
+            return false;
+        }
+
+        /// <summary>
+        /// Contact-sheet legends are the index-to-path map. Dropping them left the model
+        /// looking at a numbered image with no asset paths, so it previewed again.
+        /// </summary>
+        private static string CompactPreviewLegend(Newtonsoft.Json.Linq.JObject obj)
+        {
+            if (!(obj["legend"] is Newtonsoft.Json.Linq.JArray legend) || legend.Count == 0)
+                return null;
+
+            var compactLegend = new Newtonsoft.Json.Linq.JArray();
+            foreach (var token in legend)
+            {
+                if (!(token is Newtonsoft.Json.Linq.JObject item)) continue;
+                var row = new Newtonsoft.Json.Linq.JObject();
+                CopyJsonField(row, item, "index");
+                CopyJsonField(row, item, "assetPath");
+                if (item["sliced"] != null && item["sliced"].Type == Newtonsoft.Json.Linq.JTokenType.Boolean
+                    && (bool)item["sliced"])
+                    row["sliced"] = true;
+                if (item["missing"] != null && item["missing"].Type == Newtonsoft.Json.Linq.JTokenType.Boolean
+                    && (bool)item["missing"])
+                    row["missing"] = true;
+                compactLegend.Add(row);
+            }
+
+            var compact = new Newtonsoft.Json.Linq.JObject
+            {
+                ["success"] = obj["success"] ?? true,
+                ["count"] = obj["count"] ?? compactLegend.Count,
+                ["legend"] = compactLegend
+            };
+            CopyJsonField(compact, obj, "message");
+            var json = compact.ToString(Newtonsoft.Json.Formatting.None);
+            if (json.Length <= MaxStructuredToolResultChars) return json;
+
+            var lines = new Newtonsoft.Json.Linq.JArray();
+            foreach (var token in compactLegend)
+            {
+                if (!(token is Newtonsoft.Json.Linq.JObject item)) continue;
+                lines.Add((item["index"]?.ToString() ?? "?") + "=" + (item["assetPath"]?.ToString() ?? ""));
+            }
+            compact["legend"] = lines;
+            compact.Remove("message");
+            return compact.ToString(Newtonsoft.Json.Formatting.None);
+        }
+
+        private static string CompactProjectConfig(Newtonsoft.Json.Linq.JObject obj)
+        {
+            if (!(obj["config"] is Newtonsoft.Json.Linq.JObject config)) return null;
+
+            var compactConfig = (Newtonsoft.Json.Linq.JObject)config.DeepClone();
+            if (compactConfig["referencePrefabs"] is Newtonsoft.Json.Linq.JArray refs)
+            {
+                var kept = new Newtonsoft.Json.Linq.JArray();
+                foreach (var item in refs)
+                {
+                    var path = item?.ToString();
+                    if (!string.IsNullOrWhiteSpace(path)) kept.Add(path);
+                }
+                compactConfig["referencePrefabs"] = kept;
+            }
+
+            StripEmptyConfigFields(compactConfig);
+            var compact = new Newtonsoft.Json.Linq.JObject
+            {
+                ["success"] = obj["success"] ?? true,
+                ["config"] = compactConfig
+            };
+            var json = compact.ToString(Newtonsoft.Json.Formatting.None);
+            if (json.Length <= MaxStructuredToolResultChars) return json;
+
+            TrimMappingDescriptions(compactConfig["spriteMapping"] as Newtonsoft.Json.Linq.JArray);
+            TrimMappingDescriptions(compactConfig["prefabMapping"] as Newtonsoft.Json.Linq.JArray);
+            json = compact.ToString(Newtonsoft.Json.Formatting.None);
+            if (json.Length <= MaxStructuredToolResultChars) return json;
+
+            compactConfig.Remove("styleTokens");
+            compactConfig.Remove("assetScopes");
+            return compact.ToString(Newtonsoft.Json.Formatting.None);
+        }
+
+        private static void StripEmptyConfigFields(Newtonsoft.Json.Linq.JObject config)
+        {
+            if (config["styleTokens"] is Newtonsoft.Json.Linq.JObject tokens)
+            {
+                var drop = new List<string>();
+                foreach (var prop in tokens.Properties())
+                {
+                    if (prop.Value == null || prop.Value.Type == Newtonsoft.Json.Linq.JTokenType.Null)
+                    {
+                        drop.Add(prop.Name);
+                        continue;
+                    }
+                    if (prop.Value.Type == Newtonsoft.Json.Linq.JTokenType.String
+                        && string.IsNullOrWhiteSpace(prop.Value.ToString()))
+                        drop.Add(prop.Name);
+                    else if ((prop.Value.Type == Newtonsoft.Json.Linq.JTokenType.Integer
+                              || prop.Value.Type == Newtonsoft.Json.Linq.JTokenType.Float)
+                             && prop.Value.ToObject<float>() == 0f)
+                        drop.Add(prop.Name);
+                }
+                foreach (var name in drop) tokens.Remove(name);
+                if (!tokens.Properties().Any()) config.Remove("styleTokens");
+            }
+
+            if (config["assetScopes"] is Newtonsoft.Json.Linq.JObject scopes)
+            {
+                bool any = false;
+                foreach (var prop in scopes.Properties())
+                {
+                    if (prop.Value is Newtonsoft.Json.Linq.JArray arr && arr.Count > 0) any = true;
+                }
+                if (!any) config.Remove("assetScopes");
+            }
+        }
+
+        private static void TrimMappingDescriptions(Newtonsoft.Json.Linq.JArray mapping)
+        {
+            if (mapping == null) return;
+            foreach (var token in mapping)
+            {
+                if (token is Newtonsoft.Json.Linq.JObject item)
+                    item.Remove("description");
+            }
+        }
+
+        private static string CompactGlobBatchResult(Newtonsoft.Json.Linq.JObject obj)
+        {
+            if (!(obj["results"] is Newtonsoft.Json.Linq.JObject results)) return null;
+
+            string last = null;
+            for (int keep = 8; keep >= 3; keep--)
+            {
+                var compactResults = new Newtonsoft.Json.Linq.JObject();
+                foreach (var prop in results.Properties())
+                {
+                    if (!(prop.Value is Newtonsoft.Json.Linq.JArray paths))
+                    {
+                        compactResults[prop.Name] = prop.Value.DeepClone();
+                        continue;
+                    }
+                    var kept = new Newtonsoft.Json.Linq.JArray();
+                    int limit = Math.Min(keep, paths.Count);
+                    for (int i = 0; i < limit; i++) kept.Add(paths[i]);
+                    compactResults[prop.Name] = kept;
+                    if (paths.Count > limit)
+                        compactResults[prop.Name + "_total"] = paths.Count;
+                }
+
+                var compact = new Newtonsoft.Json.Linq.JObject
+                {
+                    ["success"] = obj["success"] ?? true,
+                    ["results"] = compactResults
+                };
+                CopyJsonField(compact, obj, "count");
+                var json = compact.ToString(Newtonsoft.Json.Formatting.None);
+                if (json.Length <= MaxStructuredToolResultChars) return json;
+                last = json;
+            }
+
+            return last;
         }
 
         private static bool HasMappedRects(Newtonsoft.Json.Linq.JArray results)
@@ -548,7 +786,32 @@ namespace Indey.UIPrefabBuilder.Core
                 if (json.Length <= maxChars) return json;
             }
 
-            return null;
+            var minimalResults = new Newtonsoft.Json.Linq.JArray();
+            foreach (var token in results)
+            {
+                if (!(token is Newtonsoft.Json.Linq.JObject item)) continue;
+                var row = new Newtonsoft.Json.Linq.JObject();
+                if (item["label"] != null) row["label"] = item["label"];
+                if (item["query"] != null) row["query"] = item["query"];
+                if (item["usableAsSprite"] != null) row["usableAsSprite"] = item["usableAsSprite"];
+                string bestPath = null;
+                if (item["matches"] is Newtonsoft.Json.Linq.JArray matches && matches.Count > 0
+                    && matches[0] is Newtonsoft.Json.Linq.JObject best)
+                    bestPath = best["assetPath"]?.ToString();
+                if (string.IsNullOrEmpty(bestPath) && item["filenameCandidates"] is Newtonsoft.Json.Linq.JArray names
+                    && names.Count > 0)
+                    bestPath = names[0]?.ToString();
+                if (!string.IsNullOrEmpty(bestPath)) row["assetPath"] = bestPath;
+                minimalResults.Add(row);
+            }
+
+            var minimal = new Newtonsoft.Json.Linq.JObject
+            {
+                ["success"] = source["success"] ?? true,
+                ["results"] = minimalResults,
+                ["_compacted"] = "Kept each region label and its best asset path."
+            };
+            return minimal.ToString(Newtonsoft.Json.Formatting.None);
         }
 
         private static bool IsVisualSearchResultItem(Newtonsoft.Json.Linq.JToken token)
@@ -604,9 +867,11 @@ namespace Indey.UIPrefabBuilder.Core
             for (int i = 2; i < protectFrom; i++)
             {
                 if (_messages[i].Role != ChatRole.Tool) continue;
+                if (_messages[i].WorkingMemory) continue;
                 if (_messages[i].Content.Length <= 200) continue;
                 if (_messages[i].HasMultimodalContent) continue;
                 if (IsCompactVisualSearchResult(_messages[i].Content)) continue;
+                if (IsPreservedPlanningResult(_messages[i].Content)) continue;
 
                 _messages[i].Content = SummarizeToolResult(_messages[i].Content);
                 _messages[i].ContentParts = null;
@@ -621,7 +886,20 @@ namespace Indey.UIPrefabBuilder.Core
             {
                 var obj = Newtonsoft.Json.Linq.JObject.Parse(result);
                 if (!(obj["results"] is Newtonsoft.Json.Linq.JArray results)) return false;
-                return results.Any(IsVisualSearchResultItem);
+                return results.Any(IsVisualSearchResultItem) || obj["_compacted"] != null;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool IsPreservedPlanningResult(string result)
+        {
+            try
+            {
+                var obj = Newtonsoft.Json.Linq.JObject.Parse(result);
+                return IsStructuredPlanningPayload(obj);
             }
             catch
             {
@@ -671,14 +949,60 @@ namespace Indey.UIPrefabBuilder.Core
         }
 
         /// <summary>
+        /// Drop completed-phase chatter so the next phase does not resend long search JSON.
+        /// System prompt, the original user request, pinned mockup, working memory and the
+        /// newest screenshot stay. Full traces remain in the session archive via ArchiveContent
+        /// only until this fold; the model no longer needs the raw tool payloads.
+        /// </summary>
+        public void FoldCompletedPhase(string summary)
+        {
+            const int keepRecent = 4;
+            int folded = 0;
+            while (_messages.Count > keepRecent + 2)
+            {
+                int removeIdx = FindRemovableGroupStart();
+                if (removeIdx < 0) break;
+                if (removeIdx >= _messages.Count - keepRecent) break;
+                RemoveMessageGroup(removeIdx);
+                folded++;
+            }
+
+            if (!string.IsNullOrWhiteSpace(summary))
+            {
+                var note = new ChatMessage(ChatRole.User, summary)
+                {
+                    ArchiveContent = summary,
+                    Injected = true
+                };
+                Stamp(note);
+                int insertAt = _messages.Count > 0 && _messages[0].Role == ChatRole.System ? 1 : 0;
+                while (insertAt < _messages.Count && (_messages[insertAt].WorkingMemory || _messages[insertAt].PinImage))
+                    insertAt++;
+                _messages.Insert(insertAt, note);
+            }
+
+            DegradeOldImages();
+            if (folded > 0)
+                Logging.ConsoleLogger.Log($"[MessageHistory] Folded {folded} completed-phase message group(s).");
+        }
+
+        /// <summary>
         /// Finds the start index of the earliest removable message group.
         /// Never removes index 0 (system prompt) or index 1 (first user message).
         /// </summary>
         private int FindRemovableGroupStart()
         {
-            for (int i = 2; i < _messages.Count; i++)
+            bool keptFirstUser = false;
+            for (int i = 1; i < _messages.Count; i++)
             {
                 var msg = _messages[i];
+                if (msg.Role == ChatRole.System) continue;
+                if (msg.WorkingMemory || msg.PinImage) continue;
+                if (!keptFirstUser && msg.Role == ChatRole.User && !msg.Injected)
+                {
+                    keptFirstUser = true;
+                    continue;
+                }
                 if (msg.Role == ChatRole.Tool) continue;
                 return i;
             }

@@ -42,6 +42,11 @@ namespace Indey.UIPrefabBuilder.Indexing
         public int IndexedCount => _store?.Count ?? 0;
         public long LastBuildTimestamp => _store?.LastBuildTimestamp ?? 0;
 
+        public AssetIndexEntry FindEntry(string assetPath)
+        {
+            return _store?.Find(assetPath);
+        }
+
         private string ProjectRoot
         {
             get

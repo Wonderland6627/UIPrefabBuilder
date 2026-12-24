@@ -41,6 +41,9 @@ namespace Indey.UIPrefabBuilder.UI
         private bool _showHistory;
         private string _titleRequestedSessionId;
         private PrefabWorkflowMode _workflowMode = PrefabWorkflowMode.Auto;
+        private bool _reviewPlan;
+        private string _taskAssetScope = "";
+        private readonly PlanReviewPanel _planReviewPanel = new PlanReviewPanel();
         private bool _changedAssetsExpanded = true;
         private Vector2 _changedAssetsScroll;
         private readonly List<SessionAssetChange> _orderedChangedAssets = new List<SessionAssetChange>();
@@ -48,6 +51,8 @@ namespace Indey.UIPrefabBuilder.UI
         private bool _consoleRepaintPending;
         private double _lastConsoleRepaint;
         private const string WorkflowModePref = "UIPrefabBuilder_WorkflowMode";
+        private const string ReviewPlanPref = "UIPrefabBuilder_ReviewPlan";
+        private const string TaskScopePref = "UIPrefabBuilder_TaskAssetScope";
         private bool _ignoreStream;
         private double _lastSessionPersist;
 
@@ -151,6 +156,13 @@ namespace Indey.UIPrefabBuilder.UI
             _consolePanel = new ConsolePanel();
             _projectConfigPanel = new ProjectConfigPanel();
             _workflowMode = LoadWorkflowMode();
+            _reviewPlan = EditorPrefs.GetBool(ReviewPlanPref, false);
+            _taskAssetScope = EditorPrefs.GetString(TaskScopePref, "");
+            if (_agent != null)
+            {
+                _agent.ReviewPlan = _reviewPlan;
+                _agent.TaskAssetScope = _taskAssetScope;
+            }
             SessionAssetChanges.Changed += OnSessionAssetsChanged;
             _sessions.RestoreLastSession(_agent.History, _bubbles);
 
@@ -292,6 +304,7 @@ namespace Indey.UIPrefabBuilder.UI
                 {
                     DrawChatArea();
                     DrawChangedAssets();
+                    DrawPlanReview();
                 }
 
                 DrawStatusBar();
@@ -959,6 +972,7 @@ namespace Indey.UIPrefabBuilder.UI
             var state = _agent?.State ?? AgentState.Idle;
             bool isRunning = IsAgentRunning();
             DrawWorkflowMode(isRunning);
+            DrawReviewPlanToggle(isRunning);
             GUILayout.FlexibleSpace();
             if (isRunning)
             {
@@ -976,6 +990,13 @@ namespace Indey.UIPrefabBuilder.UI
             {
                 if (GUILayout.Button("Confirm", EditorStyles.miniButton, GUILayout.Width(60))) _agent?.Confirm();
                 if (GUILayout.Button("Undo", EditorStyles.miniButton, GUILayout.Width(45))) _agent?.Rollback();
+            }
+            if (state == AgentState.WaitingPlanApproval)
+            {
+                if (GUILayout.Button("Build", EditorStyles.miniButton, GUILayout.Width(50)))
+                    ApproveCurrentPlan();
+                if (GUILayout.Button("Cancel Plan", EditorStyles.miniButton, GUILayout.Width(80)))
+                    _agent?.CancelPlan();
             }
             EditorGUILayout.EndHorizontal();
             EditorGUILayout.EndVertical();
@@ -996,6 +1017,39 @@ namespace Indey.UIPrefabBuilder.UI
                 EditorPrefs.SetInt(WorkflowModePref, (int)next);
             }
             EditorGUI.EndDisabledGroup();
+        }
+
+        private void DrawReviewPlanToggle(bool isRunning)
+        {
+            EditorGUI.BeginDisabledGroup(isRunning);
+            var next = GUILayout.Toggle(_reviewPlan, "Review Plan", EditorStyles.miniButton, GUILayout.Width(86));
+            if (next != _reviewPlan)
+            {
+                _reviewPlan = next;
+                EditorPrefs.SetBool(ReviewPlanPref, next);
+                if (_agent != null) _agent.ReviewPlan = next;
+            }
+            EditorGUI.BeginChangeCheck();
+            _taskAssetScope = EditorGUILayout.TextField(_taskAssetScope ?? "", GUILayout.Width(120));
+            if (EditorGUI.EndChangeCheck())
+            {
+                EditorPrefs.SetString(TaskScopePref, _taskAssetScope ?? "");
+                if (_agent != null) _agent.TaskAssetScope = _taskAssetScope;
+            }
+            EditorGUI.EndDisabledGroup();
+        }
+
+        private void DrawPlanReview()
+        {
+            if (_agent == null || _agent.State != AgentState.WaitingPlanApproval) return;
+            _planReviewPanel.Bind(PlanWorkingMemory.Current);
+            _planReviewPanel.Draw(ApproveCurrentPlan, () => _agent.CancelPlan());
+        }
+
+        private void ApproveCurrentPlan()
+        {
+            if (_agent == null) return;
+            _agent.ApprovePlan(_planReviewPanel.Draft ?? PlanWorkingMemory.Current);
         }
 
         private static PrefabWorkflowMode LoadWorkflowMode()
@@ -1151,6 +1205,9 @@ namespace Indey.UIPrefabBuilder.UI
                 GUILayout.Label(FormatDuration(TurnSeconds()), _statusLabel);
             }
             GUILayout.FlexibleSpace();
+            if (_agent != null && _agent.Phase != AgentPhase.Idle)
+                GUILayout.Label(_agent.PipelineStatusLine, _statusLabel);
+            GUILayout.Space(4);
             GUILayout.Label($"Msgs: {_agent?.History?.Count ?? 0}", _statusLabel);
             GUILayout.Space(4);
             if (GUILayout.Button("Clear", EditorStyles.miniButton, GUILayout.Width(42))) ClearChat();
@@ -1172,6 +1229,7 @@ namespace Indey.UIPrefabBuilder.UI
             AgentState.Thinking => ("Thinking...", BuilderStyles.StateThinking),
             AgentState.CallingTool => ("Calling tool...", BuilderStyles.StateTool),
             AgentState.WaitingConfirmation => ("Confirm?", BuilderStyles.StateConfirm),
+            AgentState.WaitingPlanApproval => ("Review Plan", BuilderStyles.StateConfirm),
             AgentState.Completed => ("Done", BuilderStyles.StateDone),
             AgentState.Error => ("Error", BuilderStyles.StateError),
             AgentState.BuildingContext => ("Context...", BuilderStyles.StateContext),
@@ -1217,6 +1275,11 @@ namespace Indey.UIPrefabBuilder.UI
 
             var workflowMode = _workflowMode;
             var selected = Selection.activeGameObject;
+            if (_agent != null)
+            {
+                _agent.ReviewPlan = _reviewPlan;
+                _agent.TaskAssetScope = _taskAssetScope;
+            }
             FlushUnstampedThinking();
             BeginTurnTimer();
 

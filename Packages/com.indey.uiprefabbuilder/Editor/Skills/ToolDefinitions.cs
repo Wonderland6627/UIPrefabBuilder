@@ -757,7 +757,9 @@ namespace Indey.UIPrefabBuilder.Skills
                     P("width", "number", "Width of the bounding box, normalized 0-1", true),
                     P("height", "number", "Height of the bounding box, normalized 0-1", true),
                     P("topK", "integer", "Number of top matches to return", false, 5),
-                    P("minConfidence", "number", "Minimum confidence threshold (0-1). Results below this score are filtered out. Matches above the filter but below ~0.72 come back flagged lowConfidence.", false, 0.55)
+                    P("minConfidence", "number", "Minimum confidence threshold (0-1). Results below this score are filtered out. Matches above the filter but below ~0.72 come back flagged lowConfidence.", false, 0.55),
+                    P("role", "string", "Optional role hint: bg/header/button/icon/frame/bar", false),
+                    P("preferredScope", "string", "Optional Assets directory to prefer", false)
                 )),
 
             Def("match_sprite_by_region_batch",
@@ -774,11 +776,13 @@ namespace Indey.UIPrefabBuilder.Skills
                                 ["width"] = new JObject { ["type"] = "number", ["description"] = "Width, normalized 0-1" },
                                 ["height"] = new JObject { ["type"] = "number", ["description"] = "Height, normalized 0-1" },
                                 ["label"] = new JObject { ["type"] = "string", ["description"] = "Optional label to identify this region in the results" },
+                                ["role"] = new JObject { ["type"] = "string", ["description"] = "Optional role: bg/header/button/icon/frame/bar" },
                                 ["topK"] = new JObject { ["type"] = "integer", ["description"] = "Number of top matches to return for this region (default 5)" }
                             },
                             ["required"] = new JArray("x", "y", "width", "height")
                         }),
-                    P("minConfidence", "number", "Minimum confidence threshold (0-1) applied to all regions. Results below this score are filtered out. Matches above the filter but below ~0.72 come back flagged lowConfidence.", false, 0.55)
+                    P("minConfidence", "number", "Minimum confidence threshold (0-1) applied to all regions. Results below this score are filtered out. Matches above the filter but below ~0.72 come back flagged lowConfidence.", false, 0.55),
+                    P("preferredScope", "string", "Optional Assets directory to prefer when reranking", false)
                 )),
 
             Def("search_sprites_by_text",
@@ -813,6 +817,69 @@ namespace Indey.UIPrefabBuilder.Skills
             Def("get_index_status",
                 "Get the current status of the asset visual index: whether it is ready, the number of indexed entries, whether indexing is in progress, and the last build timestamp.",
                 Props()),
+
+            Def("inspect_prefab_summary",
+                "Read-only summary of a prefab: compact hierarchy, sprite asset paths, and font asset paths. Use during planning on reference prefabs and reusable sub-components.",
+                Props(P("path", "string", "Assets-relative prefab path", true))),
+
+            Def("preview_sprites_sheet",
+                "Build a numbered contact sheet of candidate sprites so you can visually pick the right artwork. Pass paths[] or slots[{candidates:[{assetPath}]}]. Look at the returned image before committing a sprite.",
+                Props(
+                    PArray("paths", "Sprite asset paths to preview, up to 24", false, new JObject { ["type"] = "string" }),
+                    PArray("slots", "Optional slot groups with candidates", false, new JObject { ["type"] = "object" })
+                )),
+
+            Def("submit_ui_plan",
+                "Submit the structured UI execution plan after structure analysis and sprite resolution. Required before any scene build. Include summary, targetPrefabPath, hierarchyNodes, spriteBindings, risks, and openQuestions.",
+                Props(
+                    P("summary", "string", "Requirement understanding: purpose, resolution, interaction notes", true),
+                    P("targetPrefabPath", "string", "Prefab path to create or modify", false),
+                    P("workflowAction", "string", "new / modify / auto", false),
+                    PArray("reusedSubPrefabs", "Reusable sub-prefab paths", false, new JObject { ["type"] = "string" }),
+                    PArray("referencePrefabs", "Reference prefab paths", false, new JObject { ["type"] = "string" }),
+                    PArray("hierarchyNodes", "UI tree nodes", true, new JObject
+                    {
+                        ["type"] = "object",
+                        ["properties"] = new JObject
+                        {
+                            ["name"] = new JObject { ["type"] = "string" },
+                            ["parent"] = new JObject { ["type"] = "string" },
+                            ["controlType"] = new JObject { ["type"] = "string" },
+                            ["siblingOrder"] = new JObject { ["type"] = "integer" },
+                            ["anchor"] = new JObject { ["type"] = "string" },
+                            ["width"] = new JObject { ["type"] = "number" },
+                            ["height"] = new JObject { ["type"] = "number" },
+                            ["x"] = new JObject { ["type"] = "number" },
+                            ["y"] = new JObject { ["type"] = "number" },
+                            ["text"] = new JObject { ["type"] = "string" },
+                            ["fontSize"] = new JObject { ["type"] = "integer" },
+                            ["color"] = new JObject { ["type"] = "string" },
+                            ["spriteSlot"] = new JObject { ["type"] = "string" },
+                            ["notes"] = new JObject { ["type"] = "string" }
+                        }
+                    }),
+                    PArray("spriteBindings", "Sprite slot bindings", false, new JObject
+                    {
+                        ["type"] = "object",
+                        ["properties"] = new JObject
+                        {
+                            ["slot"] = new JObject { ["type"] = "string" },
+                            ["nodeName"] = new JObject { ["type"] = "string" },
+                            ["assetPath"] = new JObject { ["type"] = "string" },
+                            ["imageType"] = new JObject { ["type"] = "string" },
+                            ["source"] = new JObject { ["type"] = "string" },
+                            ["confidence"] = new JObject { ["type"] = "number" },
+                            ["missing"] = new JObject { ["type"] = "boolean" }
+                        }
+                    }),
+                    PArray("plannedChanges", "Expected scene/asset changes", false, new JObject { ["type"] = "string" }),
+                    PArray("risks", "Missing sprites, layout risks, assumptions", false, new JObject { ["type"] = "string" }),
+                    PArray("openQuestions", "Questions that need a user decision", false, new JObject { ["type"] = "string" })
+                )),
+
+            Def("get_ui_state_digest",
+                "Compact snapshot of a UI root: path, sibling index, RectTransform, sprite, image type/color, and text/fontSize. Prefer this over many inspect_components calls.",
+                Props(P("target", "string", "Root GameObject name or path. Defaults to the first Canvas.", false))),
         };
 
         private static JObject Def(string name, string description, JObject parameters)

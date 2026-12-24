@@ -24,7 +24,7 @@ namespace Indey.UIPrefabBuilder.UI
         public bool TitleLocked;
         public DateTime CreatedAt;
         public DateTime UpdatedAt;
-        public int SchemaVersion = 2;
+        public int SchemaVersion = 3;
         /// <summary>Short index of the conversation. The full text stays in Messages.</summary>
         public List<SerializedOutline> Outline = new List<SerializedOutline>();
         public List<SerializedMessage> Messages = new List<SerializedMessage>();
@@ -32,6 +32,8 @@ namespace Indey.UIPrefabBuilder.UI
         public List<SerializedAssetChange> ChangedAssets = new List<SerializedAssetChange>();
         /// <summary>Measured mockup regions, so a resumed task can still check them.</summary>
         public SerializedDesignMeasurements DesignMeasurements;
+        /// <summary>Locked or in-review UI execution plan JSON.</summary>
+        public string ExecutionPlanJson;
     }
 
     [Serializable]
@@ -211,7 +213,7 @@ namespace Indey.UIPrefabBuilder.UI
                 StorageName = desired,
                 CreatedAt = previous?.CreatedAt ?? DateTime.Now,
                 UpdatedAt = previous?.UpdatedAt ?? DateTime.Now,
-                SchemaVersion = 2,
+                SchemaVersion = 3,
                 Outline = BuildOutline(messages),
                 Messages = messages,
                 Bubbles = SelectUnrebuiltBubbles(bubbles),
@@ -221,7 +223,8 @@ namespace Indey.UIPrefabBuilder.UI
                     Kind = a.Kind.ToString(),
                     Ticks = a.Ticks
                 }).ToList(),
-                DesignMeasurements = CaptureDesignMeasurements()
+                DesignMeasurements = CaptureDesignMeasurements(),
+                ExecutionPlanJson = PlanWorkingMemory.Current != null ? PlanWorkingMemory.Current.ToJson() : null
             };
             if (IsUnchanged(previous, previousStem, session, desired))
             {
@@ -288,6 +291,10 @@ namespace Indey.UIPrefabBuilder.UI
                 ConsoleLogger.SetSession(id, session.StorageName);
                 SessionImageArchive.RestoreDesignContext(session.StorageName);
                 ApplyDesignMeasurements(session.DesignMeasurements);
+                if (!string.IsNullOrEmpty(session.ExecutionPlanJson))
+                    PlanWorkingMemory.Restore(UIExecutionPlan.FromJson(session.ExecutionPlanJson));
+                else
+                    PlanWorkingMemory.Reset();
             }
             catch (Exception e)
             {

@@ -6,6 +6,7 @@ namespace Indey.UIPrefabBuilder.Core
         Thinking,
         CallingTool,
         WaitingConfirmation,
+        WaitingPlanApproval,
         Completed,
         Error,
 

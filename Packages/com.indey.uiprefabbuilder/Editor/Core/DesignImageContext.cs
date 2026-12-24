@@ -88,6 +88,30 @@ namespace Indey.UIPrefabBuilder.Core
             return new List<MappedRect>(MappedRects);
         }
 
+        /// <summary>Compact measurement block pinned into working memory each step.</summary>
+        public static string BuildWorkingMemoryBlock()
+        {
+            if (MappedRects.Count == 0) return null;
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine("[WORKING MEMORY — design measurements]");
+            if (HasFit)
+                sb.AppendLine($"fit scale={LastScale:0.###} canvas={LastCanvasWidth:0}x{LastCanvasHeight:0} image={LastImageWidth:0}x{LastImageHeight:0}");
+            int limit = Math.Min(MappedRects.Count, 40);
+            for (int i = 0; i < limit; i++)
+            {
+                var r = MappedRects[i];
+                sb.Append(string.IsNullOrEmpty(r.Label) ? ("rect" + i) : r.Label);
+                sb.Append(" bbox=").Append(r.X.ToString("0.###")).Append(',').Append(r.Y.ToString("0.###"))
+                    .Append(',').Append(r.W.ToString("0.###")).Append(',').Append(r.H.ToString("0.###"));
+                sb.Append(" canvas=").Append(r.AnchoredX.ToString("0.#")).Append(',').Append(r.AnchoredY.ToString("0.#"))
+                    .Append(' ').Append(r.SizeW.ToString("0.#")).Append('x').Append(r.SizeH.ToString("0.#"));
+                sb.AppendLine();
+            }
+            if (MappedRects.Count > limit)
+                sb.AppendLine("... " + (MappedRects.Count - limit) + " more regions");
+            return sb.ToString();
+        }
+
         /// <summary>
         /// Replaces the in-memory measurements. An empty list clears them.
         /// Used when a session is loaded, so a resumed task still knows what was measured.

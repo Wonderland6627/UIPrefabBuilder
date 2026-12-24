@@ -41,6 +41,16 @@ namespace Indey.UIPrefabBuilder.Skills
 
         public JArray DefinitionsFor(PrefabWorkflowMode mode)
         {
+            return DefinitionsFor(mode, AgentPhase.Idle);
+        }
+
+        public JArray DefinitionsFor(PrefabWorkflowMode mode, AgentPhase phase)
+        {
+            return DefinitionsFor(mode, phase, null);
+        }
+
+        public JArray DefinitionsFor(PrefabWorkflowMode mode, AgentPhase phase, HashSet<string> restrictTo)
+        {
             var filtered = new JArray();
             foreach (var tool in Definitions)
             {
@@ -50,6 +60,10 @@ namespace Indey.UIPrefabBuilder.Skills
                     continue;
                 if (mode != PrefabWorkflowMode.New
                     && string.Equals(name, "request_prefab_edit", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (phase != AgentPhase.Idle && !AgentPhaseTools.IsAllowed(phase, name))
+                    continue;
+                if (restrictTo != null && (string.IsNullOrEmpty(name) || !restrictTo.Contains(name)))
                     continue;
                 filtered.Add(tool.DeepClone());
             }

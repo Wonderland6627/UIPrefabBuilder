@@ -31,7 +31,7 @@ namespace Indey.UIPrefabBuilder.Config
         public int MaxRetryCount { get => maxRetryCount; set => maxRetryCount = value; }
         public int ExecuteTimeoutSeconds { get => executeTimeoutSeconds; set => executeTimeoutSeconds = value; }
         public bool AutoExecute { get => autoExecute; set => autoExecute = value; }
-        /// <summary>0 = unlimited (soft cap at 500 for safety)</summary>
+        /// <summary>0 = unlimited (soft cap at 50 for safety)</summary>
         public int MaxAgentSteps { get => maxAgentSteps; set => maxAgentSteps = value; }
         public bool EnableReasoning { get => enableReasoning; set => enableReasoning = value; }
         /// <summary>-1 = not set (use model default)</summary>

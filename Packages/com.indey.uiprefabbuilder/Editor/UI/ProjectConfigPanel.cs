@@ -17,6 +17,9 @@ namespace Indey.UIPrefabBuilder.UI
         private bool _foldPrefabs = true;
         private bool _foldComponents;
         private bool _foldRules;
+        private bool _foldScopes = true;
+        private bool _foldStyles;
+        private bool _foldRefs;
         private float _panelWidth = 300f;
 
         private const float PreviewSize = 56f;
@@ -65,9 +68,15 @@ namespace Indey.UIPrefabBuilder.UI
 
             DrawBasicInfo(config);
             GUILayout.Space(BuilderStyles.SectionGap);
+            DrawAssetScopes(config);
+            GUILayout.Space(BuilderStyles.SectionGap);
+            DrawStyleTokens(config);
+            GUILayout.Space(BuilderStyles.SectionGap);
             DrawSpriteMapping(config);
             GUILayout.Space(BuilderStyles.SectionGap);
             DrawPrefabMapping(config);
+            GUILayout.Space(BuilderStyles.SectionGap);
+            DrawReferencePrefabs(config);
             GUILayout.Space(BuilderStyles.SectionGap);
             DrawComponentOverrides(config);
             GUILayout.Space(BuilderStyles.SectionGap);
@@ -89,6 +98,22 @@ namespace Indey.UIPrefabBuilder.UI
 
                 GUILayout.FlexibleSpace();
 
+                if (GUILayout.Button("Scan UI", EditorStyles.toolbarButton, GUILayout.Width(58)))
+                {
+                    var suggestions = ProjectConfigScanner.Scan();
+                    if (suggestions.Count == 0)
+                    {
+                        EditorUtility.DisplayDialog("Scan Project UI", "No common UI folders, fonts, prefabs, or sliced buttons were detected.", "OK");
+                    }
+                    else if (EditorUtility.DisplayDialog("Scan Project UI",
+                        "Apply " + suggestions.Count + " suggested folders, fonts, prefabs, and sprites to this config?",
+                        "Apply", "Cancel"))
+                    {
+                        ProjectConfigScanner.Apply(ProjectConfig.Current, suggestions);
+                        _dirty = true;
+                        ClearAssetCaches();
+                    }
+                }
                 if (GUILayout.Button("Save", EditorStyles.toolbarButton, GUILayout.Width(38)))
                 {
                     ProjectConfig.Save();
@@ -154,6 +179,100 @@ namespace Indey.UIPrefabBuilder.UI
 
             if (EditorGUI.EndChangeCheck()) _dirty = true;
             EditorGUILayout.EndVertical();
+        }
+
+        #endregion
+
+        #region Asset Scopes / Styles / References
+
+        private void DrawAssetScopes(ProjectConfig config)
+        {
+            if (config.assetScopes == null) config.assetScopes = new AssetScopes();
+            if (!BuilderStyles.BeginSectionFoldout(ref _foldScopes, "Asset Scopes"))
+                return;
+            EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+            EditorGUI.BeginChangeCheck();
+            DrawDirList("Common UI", config.assetScopes.commonUiDirectories);
+            DrawDirList("Common Icons", config.assetScopes.commonIconDirectories);
+            DrawDirList("Module Roots", config.assetScopes.moduleRootDirectories);
+            if (EditorGUI.EndChangeCheck()) _dirty = true;
+            EditorGUILayout.EndVertical();
+        }
+
+        private void DrawStyleTokens(ProjectConfig config)
+        {
+            if (config.styleTokens == null) config.styleTokens = new StyleTokens();
+            if (!BuilderStyles.BeginSectionFoldout(ref _foldStyles, "Style Tokens"))
+                return;
+            EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+            EditorGUI.BeginChangeCheck();
+            config.styleTokens.defaultCnFont = EditorGUILayout.TextField("CN Font", config.styleTokens.defaultCnFont ?? "");
+            config.styleTokens.defaultEnFont = EditorGUILayout.TextField("EN Font", config.styleTokens.defaultEnFont ?? "");
+            config.styleTokens.titleFontSize = EditorGUILayout.IntField("Title Size", config.styleTokens.titleFontSize);
+            config.styleTokens.headerFontSize = EditorGUILayout.IntField("Header Size", config.styleTokens.headerFontSize);
+            config.styleTokens.bodyFontSize = EditorGUILayout.IntField("Body Size", config.styleTokens.bodyFontSize);
+            config.styleTokens.captionFontSize = EditorGUILayout.IntField("Caption Size", config.styleTokens.captionFontSize);
+            config.styleTokens.defaultOutlineColor = EditorGUILayout.TextField("Outline Color", config.styleTokens.defaultOutlineColor ?? "");
+            config.styleTokens.defaultOutlineWidth = EditorGUILayout.FloatField("Outline Width", config.styleTokens.defaultOutlineWidth);
+            config.styleTokens.maskColor = EditorGUILayout.TextField("Mask Color", config.styleTokens.maskColor ?? "");
+            config.styleTokens.titleColor = EditorGUILayout.TextField("Title Color", config.styleTokens.titleColor ?? "");
+            config.styleTokens.bodyColor = EditorGUILayout.TextField("Body Color", config.styleTokens.bodyColor ?? "");
+            if (EditorGUI.EndChangeCheck()) _dirty = true;
+            EditorGUILayout.EndVertical();
+        }
+
+        private void DrawReferencePrefabs(ProjectConfig config)
+        {
+            if (config.referencePrefabs == null) config.referencePrefabs = new List<string>();
+            if (!BuilderStyles.BeginSectionFoldout(ref _foldRefs, "Reference Prefabs (" + config.referencePrefabs.Count + ")",
+                    () =>
+                    {
+                        if (GUILayout.Button(new GUIContent("+ Add", "Add a reference prefab"), EditorStyles.miniButton, GUILayout.Width(58)))
+                        {
+                            config.referencePrefabs.Add("");
+                            _dirty = true;
+                        }
+                    }))
+                return;
+
+            int remove = -1;
+            for (int i = 0; i < config.referencePrefabs.Count; i++)
+            {
+                EditorGUILayout.BeginHorizontal();
+                var current = LoadPrefab(config.referencePrefabs[i]);
+                var picked = (GameObject)EditorGUILayout.ObjectField(current, typeof(GameObject), false);
+                if (picked != current)
+                {
+                    config.referencePrefabs[i] = picked != null ? AssetDatabase.GetAssetPath(picked) : "";
+                    _dirty = true;
+                }
+                if (GUILayout.Button("x", EditorStyles.miniButton, GUILayout.Width(20)))
+                    remove = i;
+                EditorGUILayout.EndHorizontal();
+            }
+            if (remove >= 0)
+            {
+                config.referencePrefabs.RemoveAt(remove);
+                _dirty = true;
+            }
+        }
+
+        private void DrawDirList(string label, List<string> dirs)
+        {
+            if (dirs == null) return;
+            EditorGUILayout.LabelField(label, EditorStyles.miniBoldLabel);
+            int remove = -1;
+            for (int i = 0; i < dirs.Count; i++)
+            {
+                EditorGUILayout.BeginHorizontal();
+                dirs[i] = EditorGUILayout.TextField(dirs[i] ?? "");
+                if (GUILayout.Button("x", EditorStyles.miniButton, GUILayout.Width(20)))
+                    remove = i;
+                EditorGUILayout.EndHorizontal();
+            }
+            if (remove >= 0) dirs.RemoveAt(remove);
+            if (GUILayout.Button("+ " + label, EditorStyles.miniButton))
+                dirs.Add("Assets/");
         }
 
         #endregion
@@ -385,6 +504,12 @@ namespace Indey.UIPrefabBuilder.UI
             }
 
             entry.description = HintTextField(entry.description, "Description", "prefab-desc-" + index, null);
+            var kinds = new[] { "SubComponent", "PageTemplate", "ReferenceOnly" };
+            int kindIndex = 0;
+            for (int k = 0; k < kinds.Length; k++)
+                if (string.Equals(entry.usageKind, kinds[k], StringComparison.OrdinalIgnoreCase)) kindIndex = k;
+            kindIndex = EditorGUILayout.Popup("Usage", kindIndex, kinds);
+            entry.usageKind = kinds[kindIndex];
             EditorGUILayout.EndVertical();
             EditorGUILayout.EndHorizontal();
             bool missing = prefab == null && !string.IsNullOrEmpty(entry.prefabPath);

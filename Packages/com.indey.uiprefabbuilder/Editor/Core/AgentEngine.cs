@@ -56,14 +56,40 @@ namespace Indey.UIPrefabBuilder.Core
         private bool _unresolvedSummaryRequested;
         private const int MaxVerdictFixRounds = 3;
         private readonly Dictionary<string, string> _searchCache = new Dictionary<string, string>();
-        private const int HardCap = 500;
+        private const int HardCap = 50;
         private const int MaxConsecutiveEmptySearches = 6;
         private const int MaxCumulativeEmptySearches = 10;
         private const int SearchBudgetSoft = 10;
         private const int SearchBudgetHard = 25;
         private const int PostBuildSearchBudget = 3;
+        private const int ResolveAssetsSoftSteps = 8;
+        private const int ResolveAssetsHardSteps = 12;
+        private const int ResolvePreviewBudget = 8;
+        private const int ResolveSubmitGraceSteps = 2;
         private string _designImagePath;
         private string _designImageAssetPath;
+        private AgentPhase _phase = AgentPhase.Idle;
+        private bool _reviewPlan;
+        private string _previousVerdictIssues;
+        private int _stallRounds;
+        private int _planningNudgeCount;
+        private int _resolvePreviewCalls;
+        private int _resolveHardAtStep;
+        private bool _resolveSoftNudgeInjected;
+        private bool _resolveHardNudgeInjected;
+        private int _taskPromptTokens;
+        private int _taskCompletionTokens;
+        private DateTime _phaseStartedAt;
+        private int _phaseStartStep;
+        private readonly Dictionary<AgentPhase, PhaseStats> _phaseStats = new Dictionary<AgentPhase, PhaseStats>();
+
+        private sealed class PhaseStats
+        {
+            public int Steps;
+            public int PromptTokens;
+            public int CompletionTokens;
+            public double Seconds;
+        }
 
         // Camera manipulation guard: block execute_code calls that try to modify camera settings
         private int _consecutiveCameraAttempts;
@@ -90,6 +116,24 @@ namespace Indey.UIPrefabBuilder.Core
         private const int MaxPostAnalyzeExecuteCode = 5;
 
         public AgentState State => _state;
+        public AgentPhase Phase => _phase;
+        public int TaskTokenTotal => _taskPromptTokens + _taskCompletionTokens;
+        public string PipelineStatusLine =>
+            _phase + "  step=" + _currentStep + "  tokens=" + TaskTokenTotal;
+        public bool ReviewPlan
+        {
+            get => _reviewPlan;
+            set
+            {
+                _reviewPlan = value;
+                PlanWorkingMemory.ReviewEnabled = value;
+            }
+        }
+        public string TaskAssetScope
+        {
+            get => PlanWorkingMemory.TaskAssetScope;
+            set => PlanWorkingMemory.TaskAssetScope = value;
+        }
         public MessageHistory History => _history;
         public ToolRegistry Tools => _toolRegistry;
         public string LatestCode { get; private set; } = "";
@@ -127,6 +171,11 @@ namespace Indey.UIPrefabBuilder.Core
         public void StartTask(string msg, PrefabWorkflowMode mode, GameObject selected)
         {
             if (string.IsNullOrWhiteSpace(msg)) return;
+            if (_state == AgentState.WaitingPlanApproval)
+            {
+                RevisePlan(msg);
+                return;
+            }
             if (_state != AgentState.Idle && _state != AgentState.Error
                 && _state != AgentState.WaitingConfirmation && _state != AgentState.Completed)
                 return;
@@ -155,6 +204,7 @@ namespace Indey.UIPrefabBuilder.Core
             _cts = new CancellationTokenSource();
 
             LogMessageAudit("user", _history.AddUser(_pendingMessage));
+            BeginPipeline(hasDesignImage: false);
             _txManager.Begin("AI Agent Task");
             TransitionTo(AgentState.Thinking);
         }
@@ -172,6 +222,11 @@ namespace Indey.UIPrefabBuilder.Core
                 return;
             }
 
+            if (_state == AgentState.WaitingPlanApproval)
+            {
+                RevisePlan(string.IsNullOrWhiteSpace(msg) ? "Please revise the current plan." : msg);
+                return;
+            }
             if (_state != AgentState.Idle && _state != AgentState.Error
                 && _state != AgentState.WaitingConfirmation && _state != AgentState.Completed)
                 return;
@@ -246,6 +301,7 @@ namespace Indey.UIPrefabBuilder.Core
                 ConsoleLogger.LogBlock("DESIGN_META", meta);
                 InjectDirective(meta);
             }
+            BeginPipeline(hasDesignImage: true);
             _txManager.Begin("AI Agent Task");
             TransitionTo(AgentState.Thinking);
         }
@@ -381,7 +437,8 @@ namespace Indey.UIPrefabBuilder.Core
                 || _state == AgentState.WaitingForLLM || _state == AgentState.BuildingContext
                 || _state == AgentState.Compiling || _state == AgentState.Executing
                 || _state == AgentState.ObservingResult || _state == AgentState.ExtractingCode
-                || _state == AgentState.WaitingConfirmation;
+                || _state == AgentState.WaitingConfirmation
+                || _state == AgentState.WaitingPlanApproval;
             _cts?.Cancel();
             if (running)
                 ConsoleLogger.Log("Task stopped by user");
@@ -423,6 +480,136 @@ namespace Indey.UIPrefabBuilder.Core
             TransitionTo(AgentState.Idle);
         }
 
+        private void BeginPipeline(bool hasDesignImage)
+        {
+            PlanWorkingMemory.ReviewEnabled = _reviewPlan;
+            SetPhase(hasDesignImage ? AgentPhase.PlanStructure : AgentPhase.ResolveAssets);
+            RebuildSystemPrompt();
+            ConsoleLogger.Log($"[Pipeline] start phase={_phase}, reviewPlan={_reviewPlan}, scope={PlanWorkingMemory.TaskAssetScope ?? "(none)"}");
+        }
+
+        private void SetPhase(AgentPhase phase)
+        {
+            if (_phase != AgentPhase.Idle && _phase != phase)
+            {
+                ClosePhaseStats();
+                _history.FoldCompletedPhase(
+                    "[PHASE FOLDED] " + _phase + " finished. Continue in " + phase +
+                    ". Use the pinned working memory (measurements, project config, prefab summaries, latest sprite matches/preview legend, and UIExecutionPlan). Do not repeat earlier searches.");
+            }
+            _phase = phase;
+            _phaseStartedAt = DateTime.Now;
+            _phaseStartStep = _currentStep;
+            if (phase == AgentPhase.ResolveAssets)
+            {
+                _resolvePreviewCalls = 0;
+                _resolveHardAtStep = 0;
+                _resolveSoftNudgeInjected = false;
+                _resolveHardNudgeInjected = false;
+            }
+            if (!_phaseStats.ContainsKey(phase))
+                _phaseStats[phase] = new PhaseStats();
+            RebuildSystemPrompt();
+            ConsoleLogger.Log($"[Pipeline] phase={_phase}");
+        }
+
+        private void ClosePhaseStats()
+        {
+            if (!_phaseStats.TryGetValue(_phase, out var stats)) return;
+            stats.Seconds += Math.Max(0, (DateTime.Now - _phaseStartedAt).TotalSeconds);
+            stats.Steps += Math.Max(0, _currentStep - _phaseStartStep);
+            ConsoleLogger.Log($"[Pipeline] phase={_phase} steps={stats.Steps} seconds={stats.Seconds:0.0} promptTokens={stats.PromptTokens} completionTokens={stats.CompletionTokens}");
+        }
+
+        private void LogPhaseTotals()
+        {
+            foreach (var pair in _phaseStats)
+            {
+                var stats = pair.Value;
+                ConsoleLogger.Log($"[Pipeline] total phase={pair.Key} steps={stats.Steps} seconds={stats.Seconds:0.0} promptTokens={stats.PromptTokens} completionTokens={stats.CompletionTokens}");
+            }
+        }
+
+        private void AccumulatePhaseTokens(int prompt, int completion)
+        {
+            if (!_phaseStats.TryGetValue(_phase, out var stats))
+            {
+                stats = new PhaseStats();
+                _phaseStats[_phase] = stats;
+            }
+            stats.PromptTokens += Math.Max(0, prompt);
+            stats.CompletionTokens += Math.Max(0, completion);
+        }
+
+        private void AppendPipelinePrompt(StringBuilder sb)
+        {
+            sb.AppendLine("## PIPELINE PHASE (MANDATORY)");
+            sb.AppendLine("Current phase: " + _phase);
+            sb.AppendLine("Do not skip phases. Planning is read-only: do not create or modify scene objects until the Build phase.");
+            switch (_phase)
+            {
+                case AgentPhase.PlanStructure:
+                    sb.AppendLine("- Measure every distinct mockup region with map_design_rect_batch.");
+                    sb.AppendLine("- Read project config and inspect reference prefabs with inspect_prefab_summary.");
+                    sb.AppendLine("- Then stop calling PlanStructure tools. The system will move you to ResolveAssets.");
+                    break;
+                case AgentPhase.ResolveAssets:
+                    sb.AppendLine("- Match sprites with match_sprite_by_region_batch first, then search_sprites_by_text_batch if needed.");
+                    sb.AppendLine("- Call preview_sprites_sheet and LOOK at the contact sheet before choosing a sprite.");
+                    sb.AppendLine("- When every slot has a path or an honest color fallback, call submit_ui_plan with summary, hierarchyNodes, spriteBindings, risks, and openQuestions.");
+                    sb.AppendLine("- ResolveAssets is budgeted: after a few search/preview rounds, submit the plan. Missing sprites must be recorded as fallbacks, not searched forever.");
+                    break;
+                case AgentPhase.Build:
+                    sb.AppendLine("- Build exactly the locked UIExecutionPlan. Do not invent a different hierarchy.");
+                    sb.AppendLine("- Use create_batch / set_rect_transform_batch / set_image_batch / set_text_properties_batch.");
+                    sb.AppendLine("- Use get_ui_state_digest instead of many inspect_components calls.");
+                    sb.AppendLine("- After the first complete build, take_screenshot to enter verification.");
+                    break;
+                case AgentPhase.VerifyAndFix:
+                    sb.AppendLine("- take_screenshot → analyze_screenshot → report_visual_verdict.");
+                    sb.AppendLine("- Fix only named mismatches. At most 3 fix rounds. If a sprite is wrong, preview_sprites_sheet once.");
+                    break;
+                case AgentPhase.Finalize:
+                    sb.AppendLine("- Stop editing. Save the prefab if required, then summarize remaining differences honestly.");
+                    break;
+            }
+            sb.AppendLine();
+        }
+
+        public void ApprovePlan(UIExecutionPlan edited)
+        {
+            if (_state != AgentState.WaitingPlanApproval) return;
+            var previous = PlanWorkingMemory.Current;
+            var plan = edited ?? previous;
+            if (plan == null) return;
+            var diff = plan.DiffAgainst(previous);
+            PlanWorkingMemory.Set(plan, locked: true);
+            InjectDirective("The user approved the plan and clicked Build. Manual edits:\n" + diff + "\nBuild exactly this locked plan.");
+            SetPhase(AgentPhase.Build);
+            ConsoleLogger.Log("[Pipeline] User approved plan.");
+            TransitionTo(AgentState.Thinking);
+        }
+
+        public void CancelPlan()
+        {
+            if (_state != AgentState.WaitingPlanApproval) return;
+            PlanWorkingMemory.Reset();
+            _phase = AgentPhase.Idle;
+            ConsoleLogger.Log("[Pipeline] User cancelled plan.");
+            TransitionTo(AgentState.Idle);
+        }
+
+        public void RevisePlan(string message)
+        {
+            if (_state != AgentState.WaitingPlanApproval) return;
+            if (string.IsNullOrWhiteSpace(message)) return;
+            PlanWorkingMemory.Set(PlanWorkingMemory.Current, locked: false);
+            LogMessageAudit("user", _history.AddUser(message));
+            InjectDirective("The user asked to revise the plan. Stay read-only. Update the plan and call submit_ui_plan again. User note: " + message);
+            SetPhase(AgentPhase.ResolveAssets);
+            TransitionTo(AgentState.Thinking);
+        }
+
         private void RebuildSystemPrompt()
         {
             var sb = new StringBuilder();
@@ -432,295 +619,9 @@ namespace Indey.UIPrefabBuilder.Core
             sb.AppendLine("You think step-by-step, verify your work visually, and self-correct when issues are found.");
             sb.AppendLine();
             AppendPrefabWorkflowPrompt(sb);
-
-            {
-                // ── Thinking Protocol ──
-                sb.AppendLine("## THINKING PROTOCOL");
-                sb.AppendLine("Before each action, briefly plan what you will do and why.");
-                sb.AppendLine("After each tool result, evaluate: did it succeed? do I need to adjust?");
-                sb.AppendLine("Use `update_progress` to track completed steps and remaining work in complex tasks.");
-                sb.AppendLine();
-
-                // ── Phase-Based Workflow ──
-                sb.AppendLine("## PHASE-BASED WORKFLOW");
-                sb.AppendLine();
-                sb.AppendLine("### Phase 1: Understand (MANDATORY)");
-                sb.AppendLine("- `search_assets` to discover available sprites/assets (use `search_assets_glob` / `search_assets_glob_batch` for filename patterns like `*popup*`)");
-                if (_settings.EnableAssetIndexing)
-                {
-                    var indexerForPhase = AssetIndexer.Instance;
-                    if (indexerForPhase.IsReady && indexerForPhase.IndexedCount > 0)
-                    {
-                        sb.AppendLine("- `search_sprites_by_text_batch` to find ALL needed sprites in one call (e.g. coin icon, button bg, lock icon — batch them together)");
-                        sb.AppendLine("- `search_sprites_by_text` for a single sprite lookup only");
-                    }
-                }
-                sb.AppendLine("- `get_scene_overview` to understand current state");
-                sb.AppendLine("- Plan the UI structure mentally before creating anything");
-                sb.AppendLine();
-                sb.AppendLine("### Phase 2: Build (BATCH-FIRST)");
-                sb.AppendLine("- `create_batch` for ALL elements in one call (canvas, panels, images, texts, buttons)");
-                sb.AppendLine("- `set_rect_transform_batch` to position/size/anchor ALL elements in one call");
-                sb.AppendLine("- `set_image` for sprite assignment (use type=Sliced for 9-slice backgrounds)");
-                sb.AppendLine("- `set_text_properties` for text styling (alignment, fontStyle, color, overflow). IMPORTANT: always include the `text` parameter to ensure text content is written.");
-                sb.AppendLine("- `add_horizontal_layout` / `add_vertical_layout` for automatic child arrangement");
-                sb.AppendLine("- Call multiple independent tools in the same step (parallel)");
-                sb.AppendLine();
-                sb.AppendLine("#### USE THE RIGHT COMPONENT (structure, not just pixels)");
-                sb.AppendLine("- TABS: build a tab strip with `create_tab_bar` (ToggleGroup + per-tab unselected background, a `Selected` overlay wired to Toggle.graphic, and a `Label`). Two plain buttons CANNOT express the selected-vs-unselected difference a mockup shows. Give `selectedSpritePath` and `unselectedSpritePath` different artwork whenever the design has it.");
-                sb.AppendLine("- SELECTABLE OPTIONS / GRID CELLS: when a cell can be chosen (icon grids, difficulty options, the 'currently in use' item), create it with `create_toggle` — Background is the normal look, Background/Checkmark is the selected highlight. Do NOT fake a highlight with a static extra Image; use `wire_toggle_graphics` if the highlight already exists as a plain child.");
-                sb.AppendLine("- SELECTED/HIGHLIGHT STATES: `configure_selectable_states(_batch)` sets the normal/highlighted/pressed/selected/disabled tint colors and state sprites. `configure_selectable` only sets the transition TYPE and cannot make anything look selected.");
-                sb.AppendLine("- INPUT/NAME FIELDS: use `create_inputfield`, which builds and wires the full Unity hierarchy (Text Area → Placeholder / Text) and takes `placeholder`, `text`, `fontSize` and `backgroundSpritePath`. An Image with a text child on top is NOT an input field.");
-                sb.AppendLine("- INPUT FIELD CONTENT: the field's own `text` is what renders — it overwrites its label child. Pass the mockup's string to `create_inputfield`, or `set_text_properties` on the field itself (targeting the Text child also works, the content is routed to the component). A field with an empty text AND an empty placeholder draws nothing and is rejected at verdict time.");
-                sb.AppendLine("- BARS / QUANTITY SLIDERS: use `create_slider` and pass `backgroundSpritePath` + `fillSpritePath` + `handleSpritePath` (plus `value`) in that same call. It builds and wires Background, Fill Area/Fill and Handle Slide Area/Handle. A Slider created without them has NO graphics at all: the mockup's bar disappears while the hierarchy still lists the node, and that is rejected at verdict time.");
-                sb.AppendLine("- ICON BUTTONS: a `+` / `-` / arrow button whose sprite already draws the glyph needs NO label — create it with `text=\"\"`. Never write text on top of that artwork.");
-                sb.AppendLine("- ICON + LABEL IN ONE BUTTON: use `create_button` with `iconSpritePath` and `iconPosition`, which reserves separate areas for the icon and the label. A loose Image dropped into a button whose label fills the whole face lands on the glyphs (the classic half-hidden price next to a coin) and is rejected at verdict time.");
-                sb.AppendLine();
-                sb.AppendLine("#### MANDATORY STYLING RULES (do NOT rely on defaults)");
-                sb.AppendLine("- TEXT ALIGNMENT: newly created text defaults to left/middle-left. For EVERY visible text you MUST set `alignment` explicitly via `set_text_properties(_batch)` — titles and button labels are almost always `Center`. Never leave a heading or button label unaligned.");
-                sb.AppendLine("- FONT HIERARCHY: set `fontSize` per role (title > section label > body > caption) and use `fontStyle=Bold` for titles/labels. Measure the text height on the mockup with `map_design_rect_batch` instead of guessing — a verdict is rejected when every label shares one font size.");
-                sb.AppendLine("- FONT & TEXT EFFECTS: `set_text_properties(_batch)` also takes `fontAssetPath`, `outlineWidth` + `outlineR/G/B/A`, `characterSpacing`, `lineSpacing` and `enableWordWrapping`. Game-UI titles in a mockup usually have a coloured outline — reproduce it there (TMP material outline) rather than with `add_outline`, which is only for Legacy Text/graphics.");
-                sb.AppendLine("- TARGET THE TEXT NODE: a Button/Tab keeps its label in a `Text`/`Label` CHILD. `set_text_properties` on the root FAILS (or warns that it was redirected) — it no longer silently reports success, so read every result.");
-                sb.AppendLine("- BUTTON/PANEL BACKGROUNDS: a freshly created button is an untextured white rectangle. You MUST assign a real background sprite via `set_image(_batch)` with `type=Sliced` for 9-slice frames, or tint it to the mockup's colour.");
-                sb.AppendLine("- SPRITE FAILURES ARE NOT SILENT: if `create_image`/`set_image`/`set_image_sprite` returns a `warning`/`error` about the sprite (path wrong, or asset not imported as Sprite), the element is now a blank/white box. Fix the path or pick another sprite and retry — do NOT proceed as if it succeeded.");
-                sb.AppendLine("- REPLACING A WRONG SPRITE: a colour tint MULTIPLIES the existing artwork, it does not remove it — a brush-stroke banner tinted blue is still a brush stroke. To make an element a flat colour you must pass `spritePath=\"\"` (empty string) in the same `set_image(_batch)` item; the result then says the sprite was CLEARED. To swap artwork, pass the new path.");
-                sb.AppendLine("- VERIFY STYLES STRUCTURALLY: `inspect_components(_batch)` prints colour, alignment, fontSize, font, outline, sprite, Selectable state colours/sprites and InputField wiring. Use it to confirm a style actually landed — a small screenshot cannot show that.");
-                sb.AppendLine();
-                sb.AppendLine("### Phase 3: Verify (MANDATORY)");
-                if (_settings.SupportsVision)
-                {
-                    bool forceVisual = _settings.EnableVisualVerification && !string.IsNullOrEmpty(_designImageAssetPath);
-                    if (forceVisual)
-                    {
-                        sb.AppendLine("- Visual Verification is ON for this design-mockup task.");
-                        sb.AppendLine("- Before delivery you MUST complete this chain on the SAME image: `take_screenshot` → `analyze_screenshot` (design reference is auto-injected) → `report_visual_verdict`.");
-                        sb.AppendLine("- `analyze_screenshot` returning success=true only means the image was delivered. It is NOT a passing verdict — the task cannot finish until `report_visual_verdict` covers your latest capture.");
-                        sb.AppendLine("- `report_visual_verdict` must describe what the image ACTUALLY shows, and every `visibleElements` entry needs the bounding box where you see it. Those pixels are sampled: a claim about a region that looks like plain background is rejected. An element you created but cannot see is `missingElements`, never `visibleElements`.");
-                        sb.AppendLine("- matches=true is also rejected while icon-sized Images still have no sprite. A flat green/pink/blue square is a PLACEHOLDER, not the mockup's check mark or gender icon — say so instead of counting it as done.");
-                        sb.AppendLine("- matches=true is rejected as well while the scene still carries factory defaults: empty text, one font size for every label, untextured button backgrounds, an unwired InputField, an input field showing neither text nor placeholder, a tab/option with no selected-state difference, a Slider without Fill/Handle graphics, or an icon sitting on top of its own button's label. Those are read from the scene, not the pixels, so they cannot be talked around.");
-                        sb.AppendLine("- Before reporting matches=true, re-check the PROJECT RULES section: if a rule mandates exact sizes or font sizes, the scene must still have those values — a later layout polish that drifted away from them is a mismatch you must fix, not report as done.");
-                        sb.AppendLine("- EVERY verdict round must walk every measured part again, not only the items you listed last round. A parent region does not stand in for the parts inside it, and the parts inside a frame do not stand in for the frame. Judge the frame's own edge, fill and corners. Your first verdict's mismatch list is a starting point, never the full set.");
-                        sb.AppendLine("- Fix issues in place and repeat the chain. Do NOT delete and rebuild the UI: every rebuild so far has lost artwork and made the result worse. Missing icons almost always mean a failed sprite assignment, a zero-size RectTransform, or an element covered by a later sibling — inspect before re-styling.");
-                        sb.AppendLine("- ANY scene edit invalidates the current capture: `analyze_screenshot` and `report_visual_verdict` are REJECTED for a screenshot taken before your last edit. Take a new one after every fix.");
-                        sb.AppendLine("- When a verdict is rejected, change ONLY the nodes it names. Do not revert your own earlier fix (a sprite you cleared on purpose is not a defect) and do not restyle elements that already matched — that is how a build that was nearly right becomes worse.");
-                        sb.AppendLine("- If `take_screenshot` returns success=false / validCapture=false, the capture FAILED — do NOT call analyze on any old file at that path. Retake until success=true.");
-                        sb.AppendLine("- Your final summary must match the last verified screenshot. Never list an element as delivered when your own verdict marked it missing; state remaining problems openly instead.");
-                    }
-                    else
-                    {
-                        sb.AppendLine("- Do NOT screenshot after every step. Only take screenshots when:");
-                        sb.AppendLine("  1) You suspect a layout problem, or 2) You are nearly done and want a check before delivery");
-                        sb.AppendLine("- `take_screenshot` → `analyze_screenshot` to visually inspect the Game View");
-                        sb.AppendLine("- When the user provides a design mockup, use `analyze_screenshot` with `referenceImagePath` to compare side-by-side");
-                        sb.AppendLine("- Fix issues found, then take one more screenshot to confirm");
-                    }
-                    sb.AppendLine("- `take_screenshot` automatically ensures a Camera and EventSystem exist, and temporarily forces hidden CanvasGroups, intro Animators and zeroed scales into a visible state for the capture — NEVER modify a prefab instance to make a screenshot work, and never write `execute_code` for cameras, Canvas render mode, clearFlags, or cullingMask. If a capture still fails, the cause is UI layout or missing sprites — use `inspect_hierarchy`/`inspect_components` to debug.");
-                }
-                else
-                {
-                    sb.AppendLine("- Visual screenshot analysis is NOT available with the current model (Supports Vision is off).");
-                    sb.AppendLine("- You CANNOT see design mockups or screenshots. Do NOT pretend you can.");
-                    sb.AppendLine("- `take_screenshot` only saves an image for the user to review — you cannot see it.");
-                    sb.AppendLine("- Rely on **structural self-inspection** instead:");
-                    sb.AppendLine("  - `inspect_hierarchy` with maxDepth to review the full tree");
-                    sb.AppendLine("  - `inspect_components` on key elements to verify RectTransform, Mask, ScrollRect, LayoutGroup, Image, Text. IMPORTANT: check that Text `text` property is NOT empty — if it is, call `set_text` to fix it.");
-                    sb.AppendLine("- Think carefully: are element sizes reasonable relative to their parents? Are anchors/pivots correct? Could a Mask be clipping content unexpectedly? Is LayoutGroup child sizing configured properly?");
-                    sb.AppendLine("- Fix structural issues, then re-inspect to confirm");
-                    sb.AppendLine("- Take ONE screenshot at the very end (saved for user review)");
-                }
-                sb.AppendLine();
-                sb.AppendLine("### Phase 4: Finalize");
-                sb.AppendLine("- `inspect_hierarchy` for structure verification");
-                switch (PrefabWorkflowContext.Mode)
-                {
-                    case PrefabWorkflowMode.Modify:
-                        sb.AppendLine("- `apply_prefab` on the confirmed instance once the scene edits are done. Do not `save_as_prefab` over that existing asset.");
-                        break;
-                    case PrefabWorkflowMode.New:
-                        sb.AppendLine("- When the UI is done you MAY `save_as_prefab` to an Assets path that does not already exist. A second user message is not required to create that new prefab.");
-                        sb.AppendLine("- Do NOT modify an existing prefab. If that file should be updated, call `request_prefab_edit` and stop. Wait for Confirm. Do not overwrite, delete, or apply it yourself.");
-                        break;
-                    default:
-                        sb.AppendLine("- `save_as_prefab` if the user asked for a new prefab at an unused path. Do not write back to an existing prefab.");
-                        break;
-                }
-                sb.AppendLine("- Summarize what was created");
-                sb.AppendLine();
-
-                // ── Batch-First Rules ──
-                sb.AppendLine("## BATCH-FIRST PRINCIPLE (CRITICAL)");
-                sb.AppendLine("0a. Searching 2+ sprites by text → `search_sprites_by_text_batch` (NOT multiple search_sprites_by_text calls)");
-                sb.AppendLine("0b. Searching 2+ filename patterns → `search_assets_glob_batch` (NOT multiple search_assets_glob calls)");
-                sb.AppendLine("0c. Mapping 2+ design-mockup regions to canvas rects → `map_design_rect_batch`");
-                sb.AppendLine("1. Creating 2+ elements → `create_batch`");
-                sb.AppendLine("2. Positioning 2+ elements → `set_rect_transform_batch`");
-                sb.AppendLine("3. Single element positioning → `set_rect_transform` (NOT separate set_anchor/set_size/set_position)");
-                sb.AppendLine("4. Styling 2+ Images → `set_image_batch` (sprite, type, color in one call)");
-                sb.AppendLine("5. Styling 1 Image → `set_image` (NOT set_image_sprite)");
-                sb.AppendLine("6. Styling 2+ Texts → `set_text_properties_batch` (text, fontSize, color in one call. ALWAYS pass `text` content)");
-                sb.AppendLine("7. Styling 1 Text → `set_text_properties` (ALWAYS pass `text` content)");
-                sb.AppendLine("7b. Styling 2+ selected/highlight states → `configure_selectable_states_batch`");
-                sb.AppendLine("8. Adding 2+ Outline/Shadow → `add_outline_batch`");
-                sb.AppendLine("9. Configuring 2+ LayoutElements → `add_layout_element_batch`");
-                sb.AppendLine("10. Setting 2+ component properties → `set_component_property_batch`");
-                sb.AppendLine("11. Generic single property → `set_component_property` via reflection");
-                sb.AppendLine("12. Destroying 2+ objects → `destroy_object_batch` (NOT multiple destroy_object calls)");
-                sb.AppendLine("13. Inspecting hierarchy of 2+ roots → `inspect_hierarchy_batch` (NOT multiple inspect_hierarchy calls)");
-                sb.AppendLine("14. Inspecting components of 2+ objects → `inspect_components_batch` (NOT multiple inspect_components calls)");
-                sb.AppendLine();
-
-                // ── Asset Search Guide ──
-                sb.AppendLine("## ASSET SEARCH");
-                sb.AppendLine("- `search_assets`: Unity type filter (e.g. `t:Sprite`, `t:Prefab`)");
-                sb.AppendLine("- `search_assets_glob`: filename pattern matching (e.g. `*popup*`, `btn_*_lg*`, `*dialog*.png`)");
-                sb.AppendLine("- `search_assets_glob_batch`: search multiple filename patterns at once (e.g. `['*popup*', '*chest*', '*arrow*']`)");
-                sb.AppendLine("- Sprite naming conventions: `btn_*` for buttons, `dialog_*`/`panel_*` for backgrounds, `icon_*` for icons");
-                sb.AppendLine("- **CRITICAL SEARCH RULES**:");
-                sb.AppendLine("  1. If a search returns 0 results, the asset does NOT exist. Do NOT try alternative keywords. Use a plain Image with color tint as fallback and move on IMMEDIATELY.");
-                sb.AppendLine("  2. NEVER search the same pattern twice. Results are cached — repeated searches waste steps.");
-                sb.AppendLine("  3. After you start building (create_batch), do NOT go back to searching. Use the assets you already found.");
-                sb.AppendLine("  4. Searches are HARD-LIMITED. Excessive searching will be blocked by the system.");
-
-                // ── Asset Indexing Status ──
-                if (_settings.EnableAssetIndexing)
-                {
-                    var indexer = AssetIndexer.Instance;
-                    sb.AppendLine();
-                    sb.AppendLine("## VISUAL ASSET INDEX");
-                    if (indexer.IsReady && indexer.IndexedCount > 0)
-                    {
-                        sb.AppendLine($"- Visual asset index is ACTIVE with {indexer.IndexedCount} indexed sprites.");
-                        sb.AppendLine("- **PREFER** visual index tools over filename-based search when:");
-                        sb.AppendLine("  - User provides a design mockup/screenshot → use `match_sprite_by_region_batch` (or `match_sprite_by_region` for a single element)");
-                        sb.AppendLine("  - You need to find sprites by visual appearance from a text description → use `search_sprites_by_text`");
-                        sb.AppendLine("  - You want to understand what sprites look like → use `search_sprites_by_text`");
-                        sb.AppendLine("- `match_sprite_by_region_batch`: give normalized bounding boxes (x, y, width, height in 0-1, top-left origin) directly on the ATTACHED design mockup image — no need to crop or encode images yourself. The tool crops the region server-side and matches it by visual similarity (CLIP embedding) against the indexed sprites. **ALWAYS prefer this over multiple single calls** when matching 2+ regions.");
-                        sb.AppendLine("- A box that contains other regions in the same call, or regions already measured with `map_design_rect`, is not a sprite. The tool returns no matches for it, because the crop is the parts inside. Match those parts, or send a box that is only the frame edge. Do not stretch a sliced sprite and tint it to imitate texture, a border, or corner art on that region — a color only changes color.");
-                        sb.AppendLine("- **When a design mockup is attached/available in this session, call `match_sprite_by_region_batch` FIRST for every visually distinct element (backgrounds, buttons, checkboxes, icons) BEFORE falling back to `search_sprites_by_text_batch`.** Text-only search often returns a sprite that merely matches the description in words but looks visually wrong (e.g. a round checkbox instead of a square one) — actual pixel/CLIP matching against the mockup avoids that.");
-                        sb.AppendLine("- `match_sprite_by_region`: same as above for a single bounding box.");
-                        sb.AppendLine("- `crop_design_image`: optional — crop and preview a region of the design mockup (returns the cropped image to you) if you want to double-check a bounding box before matching.");
-                        sb.AppendLine("- `search_sprites_by_text_batch`: find multiple sprites at once by text descriptions. **ALWAYS prefer this over multiple single calls.** Example: `{\"queries\":[{\"query\":\"gold coin\"},{\"query\":\"red button\"},{\"query\":\"lock icon\"}]}`");
-                        sb.AppendLine("- `search_sprites_by_text`: find a single sprite by text description. Use only when searching for exactly one sprite.");
-                        sb.AppendLine("- Fall back to `search_assets`/`search_assets_glob` only for exact filename-based lookups.");
-                        sb.AppendLine("- Use `get_index_status` to check index health.");
-                        sb.AppendLine("- **`lowConfidence: true` / `_hint` on a match result means the best candidate probably does NOT visually resemble the target** (it only passed the minimum filter, not a real similarity bar). Do NOT silently apply it as if it were correct — use a plain color-tinted Image instead and explicitly say in your final summary that no confident sprite was found for that element, so the user knows to review/supply one.");
-                        sb.AppendLine("- A score at or above 0.72 only means the embedding is close. A magnifying-glass sprite can still score very high for a document icon. If the filename does not match the element's role, you may list ONE likely folder with `search_assets_glob` pattern `*` (sprite file names, then `offset` for the next page). Do not use `execute_code` or `AssetDatabase.FindAssets` to list files, and do not re-list that folder under a new pattern.");
-                    }
-                    else
-                    {
-                        sb.AppendLine("- Visual asset indexing is enabled but the index is not yet built.");
-                        sb.AppendLine("- Use `rebuild_asset_index` to build the visual index before using `match_sprite_by_image` or `search_sprites_by_text`.");
-                    }
-                }
-                else if (_settings.SupportsVision)
-                {
-                    sb.AppendLine();
-                    sb.AppendLine("## VISUAL ASSET INDEX (DISABLED)");
-                    sb.AppendLine("- Visual sprite matching is OFF, so you can only find sprites by FILENAME. Filenames often lie about how a sprite looks.");
-                    sb.AppendLine("- Therefore: pick a sprite only when the filename clearly matches the role, keep to the project's Sprite Mapping, and for anything uncertain use a colour-tinted Image and SAY in your final summary which elements need a hand-picked sprite. Do NOT keep guessing new keywords — that burns the search budget without improving fidelity.");
-                }
-                // ── Design Mockup Analysis ──
-                if (_settings.SupportsVision)
-                {
-                    sb.AppendLine();
-                    sb.AppendLine("## DESIGN MOCKUP ANALYSIS");
-                    sb.AppendLine("When the user provides a design mockup image:");
-                    sb.AppendLine("1. **Inventory EVERY visual part first**: before any tool call, list the complete set of distinct visual elements — each background layer, the tab strip and each tab state, decorative frame corners, the input/name field and its edit button, every icon cell and its cell background, the selection highlight, each text run, and the confirm button. The failure mode to avoid is analysing only the page skeleton (panel, title, grid, button) and inventing the rest while building.");
-                    sb.AppendLine("2. **Measure Elements**: For each element in that inventory, determine its normalized bbox (0-1, top-left origin) on the mockup. Do NOT use vague 'approximate' positions. For every text, also note its pixel height, colour and whether it has an outline, so you can derive fontSize instead of guessing.");
-                    sb.AppendLine("3. **Convert Coordinates**: Call `map_design_rect_batch` (or `map_design_rect`) to convert normalized bboxes into Canvas `anchoredPosition` + `sizeDelta` using the design resolution. Prefer center-anchor values returned by the tool. `create_batch` is BLOCKED until you have mapped at least one region — measure the whole inventory in one batch call.");
-                    sb.AppendLine("4. **Match Assets**: Use the visual asset index to find matching local sprites:");
-                    if (_settings.EnableAssetIndexing)
-                    {
-                        var idxForMockup = AssetIndexer.Instance;
-                        if (idxForMockup.IsReady && idxForMockup.IndexedCount > 0)
-                        {
-                            sb.AppendLine("   - **PREFERRED for precise matching**: `match_sprite_by_region_batch` with the normalized bounding box (0-1, top-left origin) of EACH element on the mockup — this compares actual pixels via CLIP image similarity instead of guessing from a text description. Skip any box that contains other boxes in that call; match the parts inside it, or a box that is only the frame edge.");
-                            sb.AppendLine("   - **Alternative**: `search_sprites_by_text_batch` with ALL visual descriptions at once (e.g. 'green ribbon header', 'gray stone button', 'gold coin icon' — batch them in one call) when a bounding box is impractical.");
-                        }
-                        else
-                        {
-                            sb.AppendLine("   - Visual index is not ready. Use `search_assets_glob` with filename patterns instead.");
-                        }
-                    }
-                    else
-                    {
-                        sb.AppendLine("   - Use `search_assets` / `search_assets_glob` to find sprites by filename patterns.");
-                    }
-                    sb.AppendLine("   - Fall back to `search_assets_glob` if no good match is found in the visual index.");
-                    AppendMockupPrefabRule(sb);
-                    sb.AppendLine("5. **Build UI**: Use `create_batch` then `set_rect_transform_batch` with the mapped coordinates. Prefer explicit RectTransform sizing over LayoutGroups for design fidelity. If you must use LayoutGroup, set childForceExpandWidth/Height to false.");
-                    sb.AppendLine("6. **Verify**: `take_screenshot` → `analyze_screenshot` (with `referenceImagePath` pointing to the user's mockup) to compare side-by-side. Fix discrepancies. Only success=true captures count.");
-                    sb.AppendLine();
-
-                    sb.AppendLine("## VISUAL FIDELITY CHECKLIST");
-                    sb.AppendLine("When reproducing a design mockup, carefully observe the design and verify the following before delivery:");
-                    sb.AppendLine("1. **Background layers**: Observe whether the design has distinct background layers (popup frame, header banner, tab bar, list area). If so, each must be a separate Image with the correct sprite — do NOT skip any visible background.");
-                    sb.AppendLine("2. **Title/Header bar**: If the design shows a colored banner or decorative bar behind the title text, create a separate Image element for it — do not render it as plain text only.");
-                    sb.AppendLine("3. **Tab/Button states**: If the design has tabs or toggle buttons, observe how the selected one differs (colour, shape, whether it merges into the content area below) and build the strip with `create_tab_bar`, giving the selected and unselected states different sprites or tints via `configure_selectable_states_batch`.");
-                    sb.AppendLine("4. **Text styling**: Reproduce each text's size, colour, weight and outline with `set_text_properties_batch` (fontSize, fontStyle, r/g/b/a, outlineWidth + outlineR/G/B/A, fontAssetPath). Derive fontSize from the measured text height — do not leave labels at the creation default. ALWAYS pass exact `text` content.");
-                    sb.AppendLine("4b. **Interactive structure**: an editable/name row is `create_inputfield`, a choosable cell is `create_toggle`. Reproducing them as a plain Image plus a text child looks approximately right in a screenshot but is the wrong component, and the user will see it immediately.");
-                    sb.AppendLine("5. **Spacing & proportions**: Use `map_design_rect` sizes — do NOT estimate relative sizes by eye alone. Verify padding, margins, and gaps against the mapped values.");
-                    sb.AppendLine("6. **Icon sizes**: If the design shows a list with icons, ensure uniform icon size and vertical centering with labels.");
-                    sb.AppendLine("7. **Close button**: Place the close button in the same relative position as the design (inside/outside/below the popup).");
-                    sb.AppendLine("8. **Overlay/Dimming**: If the design shows a semi-transparent dark overlay behind the popup, add one. If not, skip it.");
-                }
-            }
-            sb.AppendLine();
-
-            // ── Error Recovery ──
-            sb.AppendLine("## ERROR RECOVERY");
-            sb.AppendLine("- Tool failure → read the error, try alternative approach");
-            sb.AppendLine("- Target not found → `inspect_hierarchy` to find correct name/path");
-            sb.AppendLine("- `create_batch` partial failure → handle failed items individually");
-            sb.AppendLine("- Screenshot shows layout issues → identify and fix specific elements");
-            sb.AppendLine("- `execute_code` fails 2+ times → switch to other tools");
-            sb.AppendLine();
-
-            // ── Target Resolution ──
-            sb.AppendLine("## TARGET RESOLUTION");
-            sb.AppendLine("- By name: `\"Title\"`");
-            sb.AppendLine("- By path: `\"Canvas/Panel/Title\"`");
-            sb.AppendLine("- By instanceId: `\"#12345\"`");
-            sb.AppendLine();
-
-            // ── execute_code ──
-            sb.AppendLine("## execute_code USAGE");
-            sb.AppendLine("Compiles and runs C# at runtime. Two modes:");
-            sb.AppendLine("### Mode 1: Auto-wrapped (PREFERRED for simple scripts)");
-            sb.AppendLine("Just write plain C# statements. Do NOT use bare `return;` — it will fail. Simply let the code run to the end.");
-            sb.AppendLine("Example: `var canvas = GameObject.Find(\"Canvas\"); canvas.SetActive(true);`");
-            sb.AppendLine("### Mode 2: Full class (for complex logic)");
-            sb.AppendLine("Implement `IAgentAction` with ALL 3 required members:");
-            sb.AppendLine("```");
-            sb.AppendLine("public class MyAction : IAgentAction {");
-            sb.AppendLine("  public string ActionName => \"MyAction\";");
-            sb.AppendLine("  public string Description => \"What it does\";");
-            sb.AppendLine("  public ActionResult Execute(ActionContext context) {");
-            sb.AppendLine("    // your code here");
-            sb.AppendLine("    return ActionResult.Ok(\"Done.\");");
-            sb.AppendLine("  }");
-            sb.AppendLine("}");
-            sb.AppendLine("```");
-            sb.AppendLine("**IMPORTANT**: If you use Mode 2, you MUST include `ActionName` and `Description` properties, or it will fail to compile.");
-            sb.AppendLine("**ActionResult API**: `ActionResult.Ok(\"message\")` for success, `ActionResult.Fail(\"message\")` for failure. Do NOT use `ActionResult.Error()` — it does not exist.");
-            sb.AppendLine("APIs: UnityEngine, UnityEngine.UI, UnityEditor, System.Linq, TMPro.");
-            sb.AppendLine("Use for 10+ repetitive items (grid cells, slot arrays).");
-            sb.AppendLine("Do NOT use `execute_code` to list asset files (`AssetDatabase.FindAssets`, `Directory.GetFiles`). List one folder with `search_assets_glob` pattern `*` and page with `offset`.");
-            sb.AppendLine("**Common compile pitfalls**: a bare `Object` identifier is ambiguous (`CS0104`) once both `System` and `UnityEngine` are in scope — use `GameObject`, `Component`, or the full `UnityEngine.Object` instead. " +
-                "For text/graphic outline or shadow effects, prefer the `add_outline`/`add_outline_batch` tools instead of hand-writing `Outline`/`Shadow` field access.");
-            sb.AppendLine();
-
-            // ── Safety ──
-            sb.AppendLine("## SAFETY");
-            sb.AppendLine("- Never delete files or assets. Never quit Unity.");
-            sb.AppendLine("- **Prefab protection (CRITICAL)**:");
-            sb.AppendLine("  - `save_as_prefab` creates a brand-new prefab. If the path already exists it refuses. In New mode, call `request_prefab_edit` and wait for the user before any overwrite. Never delete the existing asset to work around the refusal.");
-            sb.AppendLine("  - `apply_prefab` is allowed only in Modify mode, and only for the one confirmed target prefab. Auto and New modes must not write an existing prefab asset.");
-            sb.AppendLine("  - Do NOT call `PrefabUtility.ApplyPrefabInstance`, `PrefabUtility.SaveAsPrefabAsset`, or `PrefabUtility.SaveAsPrefabAssetAndConnect` from `execute_code`. Those calls are rejected. Use `apply_prefab` or `save_as_prefab`.");
-            sb.AppendLine("  - If a task is read-only/analysis-only (e.g. \"分析这个设计稿\", \"这个UI是什么结构\"), do NOT create/build/save/modify any GameObject or asset — just answer with your analysis and stop. " +
-                "This does NOT mean skip tool calls entirely: you SHOULD still use non-destructive search-only tools (`match_sprite_by_region_batch`, `search_sprites_by_text_batch`, `get_project_config`, `search_assets_glob`, etc.) as part of a thorough analysis — identifying the ACTUAL matching sprite asset paths for each element (not just describing them in words) makes your analysis far more useful and lets a later \"now build it\" turn reuse those exact matches instead of re-guessing.");
-            sb.AppendLine();
-            sb.AppendLine("When finished, respond with a brief summary of what you created.");
+            AppendPipelinePrompt(sb);
+            AppendCoreRules(sb);
+            AppendPhaseGuide(sb);
 
             // ── Project Config ──
             var projectConfig = Config.ProjectConfig.Current;
@@ -737,6 +638,67 @@ namespace Indey.UIPrefabBuilder.Core
             }
 
             _history.SetSystemPrompt(sb.ToString());
+            ConsoleLogger.Log($"[Pipeline] systemPromptChars={sb.Length} phase={_phase}");
+        }
+
+        private void AppendCoreRules(StringBuilder sb)
+        {
+            sb.AppendLine("## CORE RULES");
+            sb.AppendLine("- Use only the tools provided for the current phase. Planning is read-only.");
+            sb.AppendLine("- Prefer batch tools. Do not repeat an identical search.");
+            sb.AppendLine("- Never delete files or assets. Never quit Unity.");
+            sb.AppendLine("- save_as_prefab creates a new prefab and refuses an existing path. New mode must request_prefab_edit before overwrite.");
+            sb.AppendLine("- apply_prefab is Modify-only and only for the confirmed prefab.");
+            sb.AppendLine("- If the user only asked for analysis, stay read-only and answer; do not build.");
+            sb.AppendLine("- Target objects by name, path Canvas/Panel/Title, or instanceId #12345.");
+            sb.AppendLine();
+        }
+
+        private void AppendPhaseGuide(StringBuilder sb)
+        {
+            sb.AppendLine("## PHASE GUIDE");
+            switch (_phase)
+            {
+                case AgentPhase.PlanStructure:
+                    sb.AppendLine("- Inventory every visual part on the mockup: backgrounds, header, icons, texts, buttons, overlay.");
+                    sb.AppendLine("- Measure each part with map_design_rect_batch. Do not guess pixel sizes.");
+                    sb.AppendLine("- Call get_project_config and inspect_prefab_summary on reference/sub-component prefabs.");
+                    sb.AppendLine("- Stay read-only. After measuring, the system moves you to ResolveAssets.");
+                    break;
+                case AgentPhase.ResolveAssets:
+                    sb.AppendLine("- Match every distinct sprite with match_sprite_by_region_batch. Pass role=bg/header/button/icon/frame/bar.");
+                    sb.AppendLine("- A box that contains other measured parts is not a sprite. Match the parts, or a frame-edge box.");
+                    sb.AppendLine("- Call preview_sprites_sheet and look at the numbered contact sheet before choosing.");
+                    sb.AppendLine("- If nothing matches, record a color fallback in spriteBindings.missing=true.");
+                    sb.AppendLine("- Then submit_ui_plan with summary, hierarchyNodes, spriteBindings, plannedChanges, risks, openQuestions.");
+                    sb.AppendLine("- Do not spend the whole task searching. After the preview budget, submit with fallbacks for anything still missing.");
+                    break;
+                case AgentPhase.Build:
+                    sb.AppendLine("- Build exactly the locked UIExecutionPlan. Keep sibling order so later panels do not cover the header.");
+                    sb.AppendLine("- create_batch, then set_rect_transform_batch using measured canvas sizes.");
+                    sb.AppendLine("- set_image_batch: type=Sliced for 9-slice frames. Empty spritePath clears a sprite.");
+                    sb.AppendLine("- set_text_properties_batch: always pass text, alignment, fontSize. Titles are usually Center.");
+                    sb.AppendLine("- Tabs use create_tab_bar, choosable cells use create_toggle, name rows use create_inputfield, bars use create_slider.");
+                    sb.AppendLine("- instantiate_prefab only when the mode allows that SubComponent.");
+                    sb.AppendLine("- Inspect with get_ui_state_digest, not repeated inspect_components.");
+                    sb.AppendLine("- After the first complete build, take_screenshot.");
+                    break;
+                case AgentPhase.VerifyAndFix:
+                    sb.AppendLine("- Chain: take_screenshot → analyze_screenshot → report_visual_verdict on the SAME latest capture.");
+                    sb.AppendLine("- matches=true is rejected for missing sprites, empty text, one shared font size, untextured buttons, or factory defaults.");
+                    sb.AppendLine("- Fix only named mismatches in place. Do not rebuild from scratch. At most 3 fix rounds.");
+                    sb.AppendLine("- If a sprite looks wrong, preview_sprites_sheet once, then set_image_batch.");
+                    sb.AppendLine("- Any scene edit invalidates the capture. Retake after every fix.");
+                    break;
+                case AgentPhase.Finalize:
+                    sb.AppendLine("- Stop editing. Save or apply the prefab if required.");
+                    sb.AppendLine("- Summarize honestly: what matches, which sprites are still missing, and remaining visual differences.");
+                    break;
+                default:
+                    sb.AppendLine("- Wait for the user. Do not call tools.");
+                    break;
+            }
+            sb.AppendLine();
         }
 
         private static void AppendPrefabWorkflowPrompt(StringBuilder sb)
@@ -745,11 +707,11 @@ namespace Indey.UIPrefabBuilder.Core
             switch (PrefabWorkflowContext.Mode)
             {
                 case PrefabWorkflowMode.New:
-                    sb.AppendLine("Mode: NEW. Build a new UI root. Do not start from an existing prefab.");
-                    sb.AppendLine("- Do NOT call `instantiate_prefab` or `apply_prefab`.");
+                    sb.AppendLine("Mode: NEW. Build a new UI root. Do not start from an existing page prefab.");
+                    sb.AppendLine("- You MAY `instantiate_prefab` only for Project Config entries marked usageKind=SubComponent (item slots, red dots, resource bars).");
+                    sb.AppendLine("- Do NOT instantiate a PageTemplate or overwrite an existing page prefab. Do NOT call `apply_prefab`.");
                     sb.AppendLine("- You MAY `save_as_prefab` to an Assets path that does not already exist, including at the end of the build without a separate save request.");
                     sb.AppendLine("- Do NOT modify an existing prefab. To update one, call `request_prefab_edit` with its path and a reason, then stop and wait. Confirm allows `save_as_prefab` to overwrite that exact path. Undo means save a new prefab elsewhere.");
-                    sb.AppendLine("- Ignore any instruction to instantiate a project prefab, including Prefab Mapping.");
                     break;
                 case PrefabWorkflowMode.Modify:
                     sb.AppendLine("Mode: MODIFY. Change the confirmed prefab instance, including its children, then write that same prefab asset with `apply_prefab`.");
@@ -786,7 +748,7 @@ namespace Indey.UIPrefabBuilder.Core
             switch (PrefabWorkflowContext.Mode)
             {
                 case PrefabWorkflowMode.New:
-                    sb.AppendLine("   - **NEW PREFAB MODE**: do NOT instantiate an existing prefab, even when its name matches the mockup. Build a new root.");
+                    sb.AppendLine("   - **NEW PREFAB MODE**: build a new root. You may instantiate mapped SubComponent prefabs (item cells, red dots), but never a whole page template.");
                     break;
                 case PrefabWorkflowMode.Modify:
                     sb.AppendLine("   - **MODIFY PREFAB MODE**: edit only the confirmed prefab instance, then `apply_prefab`. Do not rebuild or instantiate a different prefab.");
@@ -801,8 +763,8 @@ namespace Indey.UIPrefabBuilder.Core
         private void LogTaskConfig(int effectiveMax)
         {
             ConsoleLogger.Log($"[Config] model={_settings.ModelName}, baseUrl={_settings.BaseUrl}, timeout={_settings.RequestTimeoutSeconds}s, maxSteps={(_settings.MaxAgentSteps <= 0 ? "unlimited" : _settings.MaxAgentSteps.ToString())} (effective={effectiveMax})");
-            ConsoleLogger.Log($"[Config] tools={_toolRegistry.DefinitionsFor(PrefabWorkflowContext.Mode).Count}");
-            ConsoleLogger.Log($"[Workflow] mode={PrefabWorkflowContext.Mode}, target={PrefabWorkflowContext.ApplyTargetPath ?? "(none)"}, selected={PrefabWorkflowContext.SelectedHierarchyPath ?? "(none)"}");
+            ConsoleLogger.Log($"[Config] tools={_toolRegistry.DefinitionsFor(PrefabWorkflowContext.Mode, _phase).Count}");
+            ConsoleLogger.Log($"[Workflow] mode={PrefabWorkflowContext.Mode}, phase={_phase}, reviewPlan={_reviewPlan}, target={PrefabWorkflowContext.ApplyTargetPath ?? "(none)"}, selected={PrefabWorkflowContext.SelectedHierarchyPath ?? "(none)"}");
         }
 
         private static void LogProjectRulesForTask()
@@ -857,8 +819,32 @@ namespace Indey.UIPrefabBuilder.Core
             // means a follow-up turn that doesn't re-attach an image simply has no reference image.
             _designImagePath = null;
             _designImageAssetPath = null;
+            _phase = AgentPhase.Idle;
+            _previousVerdictIssues = null;
+            _stallRounds = 0;
+            _planningNudgeCount = 0;
+            _resolvePreviewCalls = 0;
+            _resolveHardAtStep = 0;
+            _resolveSoftNudgeInjected = false;
+            _resolveHardNudgeInjected = false;
+            _taskPromptTokens = 0;
+            _taskCompletionTokens = 0;
+            _phaseStats.Clear();
+            PlanWorkingMemory.Reset();
             LatestCode = "";
             LatestThinking = "";
+        }
+
+        private static bool IsReadOnlyAnalysisRequest(string message)
+        {
+            if (string.IsNullOrWhiteSpace(message)) return false;
+            var text = message.ToLowerInvariant();
+            bool asksBuild = text.Contains("实现") || text.Contains("搭建") || text.Contains("还原")
+                || text.Contains("摆布") || text.Contains("build") || text.Contains("create")
+                || text.Contains("implement");
+            if (asksBuild) return false;
+            return text.Contains("分析") || text.Contains("什么结构") || text.Contains("analyze")
+                || text.Contains("analysis") || text.Contains("只看") || text.Contains("不要搭建");
         }
 
         private static bool IsCameraManipulation(string code)
@@ -901,7 +887,9 @@ namespace Indey.UIPrefabBuilder.Core
                 || name == "crop_design_image" || name == "map_design_rect" || name == "map_design_rect_batch"
                 || name == "get_project_config" || name == "get_scene_overview"
                 || name == "get_index_status" || name == "inspect_hierarchy" || name == "inspect_hierarchy_batch"
-                || name == "inspect_components" || name == "inspect_components_batch";
+                || name == "inspect_components" || name == "inspect_components_batch"
+                || name == "inspect_prefab_summary" || name == "preview_sprites_sheet"
+                || name == "submit_ui_plan" || name == "get_ui_state_digest";
         }
 
         private static bool IsBuildTool(string name)
@@ -938,6 +926,11 @@ namespace Indey.UIPrefabBuilder.Core
                 HandleError($"Agent stopped: reached maximum {max} steps.");
                 return;
             }
+            if (ShouldAbortUnresolvedPlan())
+            {
+                HandleError("Agent stopped: ResolveAssets budget exhausted and submit_ui_plan was not called. Record missing sprites as fallbacks and submit the plan.");
+                return;
+            }
             _currentStep++;
 
             _llm.RefreshApiKey();
@@ -945,7 +938,13 @@ namespace Indey.UIPrefabBuilder.Core
             _history.SetStep(stepId);
             ConsoleLogger.Log($"[Agent] Step {_currentStep}/{(_settings.MaxAgentSteps <= 0 ? "∞" : max.ToString())}, task={_history.CurrentTaskId}, step={stepId}, messages={_history.Count}");
 
-            var toolDefs = _toolRegistry.DefinitionsFor(PrefabWorkflowContext.Mode);
+            var memory = PlanWorkingMemory.PromptBlock();
+            if (!string.IsNullOrEmpty(memory))
+                _history.UpsertWorkingMemory(memory);
+            if (IsResolveBudgetExhausted() && _resolveHardAtStep == 0)
+                _resolveHardAtStep = _currentStep;
+            var restrict = IsResolveBudgetExhausted() ? AgentPhaseTools.ResolveAssetsSubmitOnly : null;
+            var toolDefs = _toolRegistry.DefinitionsFor(PrefabWorkflowContext.Mode, _phase, restrict);
             _llm.ChatWithToolsAsync(
                 _history.Messages,
                 toolDefs,
@@ -964,7 +963,10 @@ namespace Indey.UIPrefabBuilder.Core
             var toolNames = toolCount > 0
                 ? string.Join(", ", response.ToolCalls.ConvertAll(tc => tc.Name))
                 : "none";
-            ConsoleLogger.Log($"[Agent] Step {_currentStep} response: task={_history.CurrentTaskId}, step={_history.CurrentStepId}, provider={response.Provider}, tools=[{toolNames}], content={response.Content?.Length ?? 0}c, thinking={response.Thinking?.Length ?? 0}c, promptTokens={response.PromptTokens}, completionTokens={response.CompletionTokens}, reasoningTokens={response.ReasoningTokens}");
+            _taskPromptTokens += Math.Max(0, response.PromptTokens);
+            _taskCompletionTokens += Math.Max(0, response.CompletionTokens);
+            AccumulatePhaseTokens(response.PromptTokens, response.CompletionTokens);
+            ConsoleLogger.Log($"[Agent] Step {_currentStep} response: task={_history.CurrentTaskId}, step={_history.CurrentStepId}, phase={_phase}, provider={response.Provider}, tools=[{toolNames}], content={response.Content?.Length ?? 0}c, thinking={response.Thinking?.Length ?? 0}c, promptTokens={response.PromptTokens}, completionTokens={response.CompletionTokens}, reasoningTokens={response.ReasoningTokens}, taskTokens={_taskPromptTokens + _taskCompletionTokens}");
 
             if (!string.IsNullOrEmpty(response.Thinking))
                 ConsoleLogger.LogBlock($"LLM_THINKING_STEP_{_currentStep}", response.Thinking);
@@ -1021,8 +1023,38 @@ namespace Indey.UIPrefabBuilder.Core
                 // e.g. "分析此UI设计稿的结构" is a read-only analysis request, and forcing a build in
                 // that case caused the agent to fabricate unwanted scene changes and even overwrite an
                 // existing prefab asset. Trust the model's own judgement about whether the task is done.
+                if (!IsReadOnlyAnalysisRequest(_pendingMessage))
+                {
+                    if (_phase == AgentPhase.PlanStructure)
+                    {
+                        if (DesignImageContext.MappedRegionCount > 0)
+                        {
+                            SetPhase(AgentPhase.ResolveAssets);
+                            InjectDirective("Measurements are recorded. Resolve sprites, preview candidates with preview_sprites_sheet, then call submit_ui_plan. Do not build yet.");
+                            TransitionTo(AgentState.Thinking);
+                            return;
+                        }
+                        _planningNudgeCount++;
+                        InjectDirective("Planning is not finished. Measure the mockup with map_design_rect_batch, then resolve sprites. Do not build yet.");
+                        TransitionTo(AgentState.Thinking);
+                        return;
+                    }
+                    if (_phase == AgentPhase.ResolveAssets && PlanWorkingMemory.Current == null)
+                    {
+                        _planningNudgeCount++;
+                        InjectDirective(IsResolveBudgetExhausted()
+                            ? "ResolveAssets budget is exhausted. Call submit_ui_plan now. Use the sprites already confirmed, and set missing=true with a color fallback for anything still unresolved."
+                            : "Planning is not finished. Stay read-only and call submit_ui_plan with the full UIExecutionPlan before building.");
+                        TransitionTo(AgentState.Thinking);
+                        return;
+                    }
+                }
+
+                ClosePhaseStats();
                 OnComplete?.Invoke(response.Content);
-                ConsoleLogger.Log($"[Agent] Task completed in {_currentStep} steps. (search={_totalSearchSteps}, build={_totalBuildSteps})");
+                ConsoleLogger.Log($"[Agent] Task completed in {_currentStep} steps. (search={_totalSearchSteps}, build={_totalBuildSteps}, tokens={_taskPromptTokens + _taskCompletionTokens})");
+                LogPhaseTotals();
+                _phase = AgentPhase.Idle;
                 TransitionTo(AgentState.Completed);
             }
         }
@@ -1064,10 +1096,42 @@ namespace Indey.UIPrefabBuilder.Core
             {
                 _verdictFixRounds++;
                 _verdictIssues = issues.Count > 0 ? string.Join("; ", issues) : null;
+                if (IsVerdictStalled(_verdictIssues, issues.Count))
+                    _stallRounds++;
+                else
+                    _stallRounds = 0;
+                _previousVerdictIssues = _verdictIssues;
+
+                if (_verdictFixRounds >= MaxVerdictFixRounds || _stallRounds >= 2)
+                {
+                    SetPhase(AgentPhase.Finalize);
+                    InjectDirective(BuildHonestSummaryDemand(
+                        _stallRounds >= 2
+                            ? "visual fix rounds stalled with the same mismatches"
+                            : $"you have used all {MaxVerdictFixRounds} fix rounds and the build still does not match"));
+                }
+                else if (_phase != AgentPhase.VerifyAndFix)
+                {
+                    SetPhase(AgentPhase.VerifyAndFix);
+                }
+            }
+            else
+            {
+                SetPhase(AgentPhase.Finalize);
             }
 
-            ConsoleLogger.Log($"[Agent] Visual verdict: matches={matches}, issues={issues.Count}, round={_verdictFixRounds}.");
+            ConsoleLogger.Log($"[Agent] Visual verdict: matches={matches}, issues={issues.Count}, round={_verdictFixRounds}, stall={_stallRounds}.");
             return true;
+        }
+
+        private bool IsVerdictStalled(string currentIssues, int issueCount)
+        {
+            if (string.IsNullOrEmpty(_previousVerdictIssues) || string.IsNullOrEmpty(currentIssues))
+                return false;
+            if (issueCount > 0 && _previousVerdictIssues.Split(';').Length <= issueCount
+                && RoughSimilarity(_previousVerdictIssues, currentIssues) >= 0.7f)
+                return true;
+            return RoughSimilarity(_previousVerdictIssues, currentIssues) >= 0.82f;
         }
 
         /// <summary>Reads a single string argument out of a tool-call payload, or null when unavailable.</summary>
@@ -1113,7 +1177,7 @@ namespace Indey.UIPrefabBuilder.Core
 
             isProtocolNudge = false;
 
-            if (!_verdictMatches && _verdictFixRounds < MaxVerdictFixRounds)
+            if (!_verdictMatches && _verdictFixRounds < MaxVerdictFixRounds && _stallRounds < 2 && _phase != AgentPhase.Finalize)
             {
                 // Fix rounds only advance when a new verdict arrives, so without this the same
                 // instruction is re-injected forever whenever the model keeps answering with plain
@@ -1223,6 +1287,7 @@ namespace Indey.UIPrefabBuilder.Core
         private void RecordToolResult(ToolCallInfo call, string result)
         {
             var stored = _history.AddToolResult(call.Id, call.Name, result);
+            RememberPlanningEvidence(call.Name, stored?.ArchiveContent ?? result);
             ConsoleLogger.LogToolCall(
                 call.Name,
                 call.Arguments,
@@ -1243,6 +1308,10 @@ namespace Indey.UIPrefabBuilder.Core
             bool stepHasBuildTool = false;
             bool stepHasSearchOnly = true;
             bool pauseForPrefabEdit = false;
+            bool pauseForPlanApproval = false;
+            bool advanceToResolve = false;
+            bool advanceToVerify = false;
+            bool advanceToBuild = false;
 
             foreach (var call in toolCalls)
             {
@@ -1259,6 +1328,37 @@ namespace Indey.UIPrefabBuilder.Core
                 }
 
                 OnToolCall?.Invoke(call.Name, call.Arguments, null);
+
+                if (_phase != AgentPhase.Idle && !AgentPhaseTools.IsAllowed(_phase, call.Name))
+                {
+                    var blocked = new JObject
+                    {
+                        ["success"] = false,
+                        ["error"] = $"PHASE BLOCKED: '{call.Name}' is not available in phase {_phase}. Use only the tools provided for this phase."
+                    }.ToString();
+                    RecordToolResult(call, blocked);
+                    OnToolCall?.Invoke(call.Name, call.Arguments, blocked);
+                    ReportToolResult(call.Name, blocked);
+                    continue;
+                }
+
+                if (IsResolveBudgetExhausted() && !AgentPhaseTools.ResolveAssetsSubmitOnly.Contains(call.Name))
+                {
+                    var blocked = new JObject
+                    {
+                        ["success"] = false,
+                        ["error"] = "RESOLVE BUDGET EXHAUSTED: Stop searching and previewing. Call submit_ui_plan now. Use confirmed sprite paths, and set missing=true with a color fallback for anything unresolved."
+                    }.ToString();
+                    ConsoleLogger.Log($"[Agent] ResolveAssets budget blocked '{call.Name}'.");
+                    RecordToolResult(call, blocked);
+                    OnToolCall?.Invoke(call.Name, call.Arguments, blocked);
+                    ReportToolResult(call.Name, blocked);
+                    continue;
+                }
+
+                if (_phase == AgentPhase.ResolveAssets
+                    && string.Equals(call.Name, "preview_sprites_sheet", StringComparison.OrdinalIgnoreCase))
+                    _resolvePreviewCalls++;
 
                 string result;
                 bool isSearchTool = call.Name == "search_assets" || call.Name == "search_assets_glob" || call.Name == "search_assets_glob_batch"
@@ -1608,7 +1708,7 @@ namespace Indey.UIPrefabBuilder.Core
                                 pendingImageParts.Add(imagePart);
                             }
                         }
-                        pendingAnalysisPrompt = resultObj["message"]?.ToString();
+                        pendingAnalysisPrompt = BuildVisionPrompt(call.Name, resultObj);
 
                         resultObj.Remove("_images");
                         resultObj.Remove("_imagePaths");
@@ -1617,6 +1717,38 @@ namespace Indey.UIPrefabBuilder.Core
                     }
                 }
                 catch { }
+
+                if (call.Name == "map_design_rect_batch" || call.Name == "map_design_rect")
+                {
+                    if (_phase == AgentPhase.PlanStructure)
+                        advanceToResolve = true;
+                }
+                else if (call.Name == "submit_ui_plan")
+                {
+                    try
+                    {
+                        var planObj = JObject.Parse(result);
+                        if (planObj["success"]?.Value<bool>() == true && PlanWorkingMemory.Current != null)
+                        {
+                            if (IsReadOnlyAnalysisRequest(_pendingMessage))
+                            {
+                                PlanWorkingMemory.Set(PlanWorkingMemory.Current, locked: false);
+                            }
+                            else if (_reviewPlan)
+                                pauseForPlanApproval = true;
+                            else
+                            {
+                                PlanWorkingMemory.Set(PlanWorkingMemory.Current, locked: true);
+                                advanceToBuild = true;
+                            }
+                        }
+                    }
+                    catch { }
+                }
+                else if (call.Name == "take_screenshot" && _phase == AgentPhase.Build)
+                {
+                    advanceToVerify = true;
+                }
 
                 if (call.Name == "request_prefab_edit")
                 {
@@ -1637,8 +1769,6 @@ namespace Indey.UIPrefabBuilder.Core
             if (stepHasBuildTool)
             {
                 _totalBuildSteps++;
-                _postBuildSearchSteps = 0;
-                _postBuildNudgeInjected = false;
             }
             if (stepHasSearchOnly)
             {
@@ -1703,6 +1833,28 @@ namespace Indey.UIPrefabBuilder.Core
                 return;
             }
 
+            if (pauseForPlanApproval)
+            {
+                SetPhase(AgentPhase.PlanApproval);
+                ConsoleLogger.Log("[Pipeline] Waiting for plan approval.");
+                TransitionTo(AgentState.WaitingPlanApproval);
+                return;
+            }
+
+            if (advanceToBuild)
+            {
+                InjectDirective("Plan locked. " + (PlanWorkingMemory.Current?.BuildCompactSummary() ?? "") + " Enter Build and follow the plan.");
+                SetPhase(AgentPhase.Build);
+            }
+            else if (advanceToResolve)
+            {
+                SetPhase(AgentPhase.ResolveAssets);
+            }
+            else if (advanceToVerify)
+            {
+                SetPhase(AgentPhase.VerifyAndFix);
+            }
+
             InjectSearchBudgetNudgeIfNeeded();
             TransitionTo(AgentState.Thinking);
         }
@@ -1712,6 +1864,192 @@ namespace Indey.UIPrefabBuilder.Core
             if (string.IsNullOrWhiteSpace(content)) return;
             LogMessageAudit("directive", _history.AddUser(content, true));
             OnDirective?.Invoke(content);
+        }
+
+        private int ResolveAssetsStepsUsed()
+        {
+            if (_phase != AgentPhase.ResolveAssets) return 0;
+            return Math.Max(0, _currentStep - _phaseStartStep);
+        }
+
+        private bool IsResolveBudgetExhausted()
+        {
+            if (_phase != AgentPhase.ResolveAssets) return false;
+            return ResolveAssetsStepsUsed() >= ResolveAssetsHardSteps
+                || _resolvePreviewCalls >= ResolvePreviewBudget;
+        }
+
+        private bool ShouldAbortUnresolvedPlan()
+        {
+            if (_phase != AgentPhase.ResolveAssets) return false;
+            if (PlanWorkingMemory.Current != null) return false;
+            if (_resolveHardAtStep <= 0) return false;
+            return _currentStep - _resolveHardAtStep >= ResolveSubmitGraceSteps;
+        }
+
+        private void InjectResolveBudgetNudgeIfNeeded()
+        {
+            if (IsResolveBudgetExhausted())
+            {
+                if (_resolveHardNudgeInjected) return;
+                _resolveHardNudgeInjected = true;
+                InjectDirective(
+                    "ResolveAssets budget is exhausted. Stop searching and previewing. " +
+                    "Call submit_ui_plan now with confirmed sprite paths. " +
+                    "For anything still missing, set missing=true and use a color fallback.");
+                ConsoleLogger.Log($"[Agent] ResolveAssets hard budget reached (steps={ResolveAssetsStepsUsed()}, previews={_resolvePreviewCalls}).");
+                return;
+            }
+
+            if (_resolveSoftNudgeInjected) return;
+            if (ResolveAssetsStepsUsed() < ResolveAssetsSoftSteps) return;
+            _resolveSoftNudgeInjected = true;
+            InjectDirective(
+                "You have searched and previewed enough to draft the plan. " +
+                "Submit submit_ui_plan soon. If a sprite is still missing, record a color fallback instead of searching again.");
+            ConsoleLogger.Log($"[Agent] ResolveAssets soft budget reached (steps={ResolveAssetsStepsUsed()}, previews={_resolvePreviewCalls}).");
+        }
+
+        private static string BuildVisionPrompt(string toolName, JObject resultObj)
+        {
+            var message = resultObj?["message"]?.ToString();
+            if (string.IsNullOrEmpty(message))
+                message = "Please analyze the provided screenshot(s).";
+            if (!string.Equals(toolName, "preview_sprites_sheet", StringComparison.OrdinalIgnoreCase))
+                return message;
+            var legend = FormatPreviewLegend(resultObj);
+            if (string.IsNullOrEmpty(legend)) return message;
+            return message + "\nLegend:\n" + legend;
+        }
+
+        private static string FormatPreviewLegend(JObject resultObj)
+        {
+            if (!(resultObj?["legend"] is JArray legend) || legend.Count == 0) return null;
+            var sb = new StringBuilder();
+            foreach (var token in legend)
+            {
+                if (!(token is JObject item)) continue;
+                sb.Append(item["index"]?.ToString() ?? "?");
+                sb.Append('=');
+                sb.Append(item["assetPath"]?.ToString() ?? "");
+                sb.AppendLine();
+            }
+            return sb.ToString().TrimEnd();
+        }
+
+        private void RememberPlanningEvidence(string toolName, string resultJson)
+        {
+            if (string.IsNullOrWhiteSpace(toolName) || string.IsNullOrWhiteSpace(resultJson)) return;
+            try
+            {
+                var obj = JObject.Parse(resultJson);
+                if (obj["success"]?.Value<bool>() == false) return;
+
+                if (string.Equals(toolName, "get_project_config", StringComparison.OrdinalIgnoreCase))
+                {
+                    PlanWorkingMemory.RememberConfig(BuildConfigDigest(obj));
+                    return;
+                }
+                if (string.Equals(toolName, "inspect_prefab_summary", StringComparison.OrdinalIgnoreCase))
+                {
+                    PlanWorkingMemory.RememberPrefab(BuildPrefabDigest(obj));
+                    return;
+                }
+                if (string.Equals(toolName, "match_sprite_by_region_batch", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(toolName, "match_sprite_by_region", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(toolName, "search_sprites_by_text_batch", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(toolName, "search_sprites_by_text", StringComparison.OrdinalIgnoreCase))
+                {
+                    PlanWorkingMemory.RememberMatch(BuildMatchDigest(obj));
+                    return;
+                }
+                if (string.Equals(toolName, "preview_sprites_sheet", StringComparison.OrdinalIgnoreCase))
+                    PlanWorkingMemory.RememberPreview(BuildPreviewDigest(obj));
+            }
+            catch
+            {
+            }
+        }
+
+        private static string BuildConfigDigest(JObject obj)
+        {
+            var config = obj["config"] as JObject ?? obj;
+            var sb = new StringBuilder();
+            sb.AppendLine("[WORKING MEMORY — project config]");
+            AppendMappingDigest(sb, "sprite", config["spriteMapping"] as JArray, "role", "assetPath");
+            AppendMappingDigest(sb, "prefab", config["prefabMapping"] as JArray, "role", "prefabPath");
+            if (config["referencePrefabs"] is JArray refs)
+            {
+                foreach (var item in refs)
+                {
+                    var path = item?.ToString();
+                    if (!string.IsNullOrWhiteSpace(path))
+                        sb.Append("reference=").AppendLine(path);
+                }
+            }
+            return sb.ToString();
+        }
+
+        private static void AppendMappingDigest(StringBuilder sb, string kind, JArray mapping, string roleKey, string pathKey)
+        {
+            if (mapping == null) return;
+            foreach (var token in mapping)
+            {
+                if (!(token is JObject item)) continue;
+                var role = item[roleKey]?.ToString();
+                var path = item[pathKey]?.ToString();
+                if (string.IsNullOrWhiteSpace(role) || string.IsNullOrWhiteSpace(path)) continue;
+                sb.Append(kind).Append(' ').Append(role).Append(" -> ").AppendLine(path);
+            }
+        }
+
+        private static string BuildPrefabDigest(JObject obj)
+        {
+            var path = obj["path"]?.ToString();
+            if (string.IsNullOrWhiteSpace(path)) return null;
+            var sb = new StringBuilder();
+            sb.Append("[WORKING MEMORY — prefab] ").Append(path);
+            if (obj["sprites"] is JArray sprites && sprites.Count > 0)
+            {
+                sb.Append(" sprites=");
+                int limit = Math.Min(8, sprites.Count);
+                for (int i = 0; i < limit; i++)
+                {
+                    if (i > 0) sb.Append(", ");
+                    sb.Append(sprites[i]?.ToString());
+                }
+            }
+            return sb.ToString();
+        }
+
+        private static string BuildMatchDigest(JObject obj)
+        {
+            if (!(obj["results"] is JArray results) || results.Count == 0) return null;
+            var sb = new StringBuilder();
+            sb.AppendLine("[WORKING MEMORY — latest sprite matches]");
+            foreach (var token in results)
+            {
+                if (!(token is JObject item)) continue;
+                var label = item["label"]?.ToString() ?? item["query"]?.ToString() ?? "region";
+                string path = item["assetPath"]?.ToString();
+                if (string.IsNullOrEmpty(path) && item["matches"] is JArray matches && matches.Count > 0
+                    && matches[0] is JObject best)
+                    path = best["assetPath"]?.ToString();
+                if (string.IsNullOrEmpty(path) && item["filenameCandidates"] is JArray names && names.Count > 0)
+                    path = names[0]?.ToString();
+                sb.Append(label).Append(" -> ").Append(string.IsNullOrEmpty(path) ? "(none)" : path);
+                if (item["usableAsSprite"]?.Value<bool>() == false)
+                    sb.Append(" [not a sprite]");
+                sb.AppendLine();
+            }
+            return sb.ToString();
+        }
+
+        private static string BuildPreviewDigest(JObject obj)
+        {
+            var legend = FormatPreviewLegend(obj);
+            if (string.IsNullOrEmpty(legend)) return null;
+            return "[WORKING MEMORY — latest preview legend]\n" + legend;
         }
 
         private void InjectSearchBudgetNudgeIfNeeded()
@@ -1753,6 +2091,12 @@ namespace Indey.UIPrefabBuilder.Core
                 return;
             }
 
+            if (_phase == AgentPhase.ResolveAssets)
+            {
+                InjectResolveBudgetNudgeIfNeeded();
+                return;
+            }
+            if (_phase == AgentPhase.PlanStructure) return;
             if (_totalBuildSteps > 0 || _searchBudgetWarningInjected) return;
 
             if (_totalSearchSteps >= SearchBudgetHard)

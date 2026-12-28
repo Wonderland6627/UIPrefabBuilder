@@ -2298,20 +2298,6 @@ namespace Indey.UIPrefabBuilder.Skills
             height = Mathf.Clamp(height, 64, 4096);
         }
 
-        private static void DeleteScreenshotIfExists(string absolutePath)
-        {
-            try
-            {
-                if (File.Exists(absolutePath))
-                {
-                    File.Delete(absolutePath);
-                    var meta = absolutePath + ".meta";
-                    if (File.Exists(meta)) File.Delete(meta);
-                }
-            }
-            catch { }
-        }
-
         private string DoTakeScreenshot(JObject args)
         {
             var filename = Str(args, "filename", "screenshot");
@@ -2339,15 +2325,8 @@ namespace Indey.UIPrefabBuilder.Skills
                     }
                 }
 
-                var screenshotDir = Path.Combine(Application.dataPath, "Screenshots");
-                if (!Directory.Exists(screenshotDir)) Directory.CreateDirectory(screenshotDir);
-                var filePath = Path.Combine(screenshotDir, filename + ".png");
-                var assetPath = $"Assets/Screenshots/{filename}.png";
-
                 if (bytes == null || !PngHasVisualVariance(bytes))
                 {
-                    DeleteScreenshotIfExists(filePath);
-                    AssetDatabase.Refresh();
                     var reason = SceneHasVisibleUi()
                         ? "Screenshot capture is nearly uniform even though visible UI Graphics exist. " +
                           "Do not analyze any previous file at this path — retake after fixing capture, or inspect hierarchy."
@@ -2360,8 +2339,9 @@ namespace Indey.UIPrefabBuilder.Skills
                     }.ToString();
                 }
 
-                File.WriteAllBytes(filePath, bytes);
-                AssetDatabase.Refresh();
+                var assetPath = SessionImageArchive.Backup("screenshot", filename + ".png", bytes);
+                if (string.IsNullOrEmpty(assetPath))
+                    return Error("Failed to save screenshot into session directory.");
 
                 var captureId = Guid.NewGuid().ToString("N");
                 _captureRevisions[assetPath] = _sceneRevision;
@@ -4003,14 +3983,10 @@ namespace Indey.UIPrefabBuilder.Skills
             string cropAssetPath = null;
             try
             {
-                var cropDir = Path.Combine(Application.dataPath, "Screenshots", "Crops");
-                if (!Directory.Exists(cropDir)) Directory.CreateDirectory(cropDir);
                 var safeLabel = new string(label.Where(ch => char.IsLetterOrDigit(ch) || ch == '_' || ch == '-').ToArray());
                 if (string.IsNullOrEmpty(safeLabel)) safeLabel = "crop";
                 var cropFile = $"{safeLabel}_{DateTime.Now:HHmmssfff}.png";
-                File.WriteAllBytes(Path.Combine(cropDir, cropFile), pngBytes);
-                cropAssetPath = "Assets/Screenshots/Crops/" + cropFile;
-                AssetDatabase.Refresh();
+                cropAssetPath = SessionImageArchive.Backup("crop", cropFile, pngBytes);
             }
             catch { /* preview still works even if saving to disk fails */ }
 

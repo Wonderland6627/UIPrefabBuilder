@@ -11,7 +11,7 @@ namespace Indey.UIPrefabBuilder.Core
     /// </summary>
     public static class DesignImageContext
     {
-        /// <summary>Assets-relative path (e.g. "Assets/Screenshots/design_reference_foo.png") of the
+        /// <summary>Session-archived path (e.g. "Sessions/{stem}/attachments/01_user_foo.png") of the
         /// design mockup attached to the current task, or null if none.</summary>
         public static string CurrentAssetPath { get; set; }
 

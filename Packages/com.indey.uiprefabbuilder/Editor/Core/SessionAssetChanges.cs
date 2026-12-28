@@ -113,7 +113,6 @@ namespace Indey.UIPrefabBuilder.Core
         {
             if (string.IsNullOrEmpty(assetPath)) return false;
             if (!assetPath.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase)) return false;
-            if (assetPath.StartsWith("Assets/Screenshots/", StringComparison.OrdinalIgnoreCase)) return false;
             var ext = Path.GetExtension(assetPath);
             return !string.IsNullOrEmpty(ext) && !ext.Equals(".meta", StringComparison.OrdinalIgnoreCase);
         }

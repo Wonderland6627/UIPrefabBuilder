@@ -644,7 +644,7 @@ namespace Indey.UIPrefabBuilder.Skills
 
             // ── Screenshot & Visual Analysis ──
             Def("take_screenshot",
-                "Capture a screenshot of the built UI and save it to Assets/Screenshots/. Uses a temporary ScreenSpaceCamera render so Overlay canvases are included. Only writes the file when the capture is non-uniform (validCapture=true). Set analyze=true to immediately deliver the screenshot (and design mockup) for visual verification in the same turn, skipping a separate analyze_screenshot call. On failure, no usable file is produced — do NOT analyze a previous gray image at the same path; retake until success.",
+                "Capture a screenshot of the built UI and save it to the current session directory. Uses a temporary ScreenSpaceCamera render so Overlay canvases are included. Only writes the file when the capture is non-uniform (validCapture=true). Set analyze=true to immediately deliver the screenshot (and design mockup) for visual verification in the same turn, skipping a separate analyze_screenshot call. On failure, no usable file is produced — do NOT analyze a previous gray image at the same path; retake until success.",
                 Props(
                     P("filename", "string", "Filename without extension", false, "screenshot"),
                     P("width", "integer", "Screenshot width in pixels (default: scaled design width)", false),
@@ -656,7 +656,7 @@ namespace Indey.UIPrefabBuilder.Skills
             Def("analyze_screenshot",
                 "Send a screenshot to the LLM for visual analysis. Rejects blank/nearly-uniform images (success=false). The image is injected as multimodal content so the model can see layout issues. Use only after take_screenshot returns success=true. IMPORTANT: When reproducing a design mockup, ALWAYS pass referenceImagePath. success=true only means the image was delivered — it is NOT a passing verdict; you must follow up with report_visual_verdict.",
                 Props(
-                    P("screenshotPath", "string", "Asset path to screenshot file, e.g. 'Assets/Screenshots/screenshot.png'", true),
+                    P("screenshotPath", "string", "Path to the screenshot file returned by take_screenshot", true),
                     P("prompt", "string", "Optional custom prompt. If omitted, a comparison prompt is auto-generated (with reference comparison if referenceImagePath is set)", false),
                     P("referenceImagePath", "string", "Asset path to the original design mockup image for comparison. STRONGLY RECOMMENDED when reproducing a design — enables structured diff analysis.", false)
                 )),

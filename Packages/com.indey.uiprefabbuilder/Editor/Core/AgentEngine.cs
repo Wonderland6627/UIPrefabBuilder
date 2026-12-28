@@ -282,18 +282,21 @@ namespace Indey.UIPrefabBuilder.Core
             {
                 new ContentPart { Type = "text", Text = textContent }
             };
+            string firstArchivedPath = null;
             foreach (var path in imagePaths)
             {
                 try
                 {
                     var bytes = File.ReadAllBytes(path);
                     var archived = SessionImageArchive.Backup("user", path, bytes);
+                    var sourcePath = string.IsNullOrEmpty(archived) ? path : archived;
+                    if (firstArchivedPath == null) firstArchivedPath = sourcePath;
                     var b64 = Convert.ToBase64String(bytes);
                     var mime = GetMimeType(Path.GetExtension(path));
                     parts.Add(new ContentPart
                     {
                         Type = "image_url",
-                        SourcePath = string.IsNullOrEmpty(archived) ? path : archived,
+                        SourcePath = sourcePath,
                         ImageUrl = new ImageUrl
                         {
                             Url = $"data:{mime};base64,{b64}",
@@ -309,8 +312,7 @@ namespace Indey.UIPrefabBuilder.Core
             }
 
             _designImagePath = imagePaths.Count > 0 ? imagePaths[0] : null;
-            _designImageAssetPath = EnsureDesignImageAssetPath(_designImagePath);
-            RememberDesignArchiveAlias(_designImagePath, _designImageAssetPath);
+            _designImageAssetPath = !string.IsNullOrEmpty(firstArchivedPath) ? firstArchivedPath : _designImagePath;
             DesignImageContext.CurrentAssetPath = _designImageAssetPath;
             DesignImageContext.BeginImageTask();
             TryFillDesignImageSize(_designImagePath, _designImageAssetPath);
@@ -340,10 +342,7 @@ namespace Indey.UIPrefabBuilder.Core
             try
             {
                 if (!string.IsNullOrEmpty(assetPath))
-                {
-                    var projectRoot = Path.GetDirectoryName(Application.dataPath);
-                    fullPath = Path.Combine(projectRoot, assetPath);
-                }
+                    fullPath = SessionImageArchive.Resolve(assetPath);
                 if ((fullPath == null || !File.Exists(fullPath)) && !string.IsNullOrEmpty(rawPath) && File.Exists(rawPath))
                     fullPath = rawPath;
 
@@ -381,67 +380,6 @@ namespace Indey.UIPrefabBuilder.Core
             sb.AppendLine("coordHint=normalized(0-1,top-left) -> canvas pixels via map_design_rect / map_design_rect_batch");
             sb.Append("Do NOT guess approximate positions — call map_design_rect(_batch) before set_rect_transform_batch.");
             return sb.ToString();
-        }
-
-        /// <summary>
-        /// The Assets copy and the original attachment are the same bytes. Record the Assets
-        /// path against the archive so tools can still open the mockup after that copy is deleted.
-        /// </summary>
-        private static void RememberDesignArchiveAlias(string rawPath, string assetPath)
-        {
-            if (string.IsNullOrEmpty(assetPath)) return;
-            try
-            {
-                var full = SessionImageArchive.Resolve(rawPath) ?? SessionImageArchive.Resolve(assetPath);
-                if (string.IsNullOrEmpty(full)) return;
-                SessionImageArchive.Backup("reference", assetPath, File.ReadAllBytes(full));
-            }
-            catch (Exception e)
-            {
-                ConsoleLogger.Error("[Archive] Failed to alias design image: " + e.Message);
-            }
-        }
-
-        /// <summary>
-        /// Ensures the raw design mockup image (which may live outside Assets/, e.g. a temp
-        /// clipboard/attachment path) is copied into Assets/Screenshots/ so it has a stable
-        /// Assets-relative path that both `analyze_screenshot` (referenceImagePath) and the
-        /// new region-based visual matching tools (crop_design_image, match_sprite_by_region)
-        /// can read from. Returns the Assets-relative path, or null if there is no image.
-        /// </summary>
-        private string EnsureDesignImageAssetPath(string rawImagePath)
-        {
-            if (string.IsNullOrEmpty(rawImagePath)) return null;
-
-            try
-            {
-                var projectRoot = Path.GetDirectoryName(Application.dataPath);
-                var normalized = rawImagePath.Replace("\\", "/");
-                var normalizedRoot = projectRoot?.Replace("\\", "/") ?? "";
-
-                if (normalized.StartsWith(normalizedRoot) && normalized.Contains("/Assets/"))
-                {
-                    var assetsIdx = normalized.IndexOf("/Assets/", StringComparison.Ordinal);
-                    return normalized.Substring(assetsIdx + 1);
-                }
-
-                var screenshotDir = "Assets/Screenshots";
-                var destName = "design_reference_" + Path.GetFileName(rawImagePath);
-                var destPath = Path.Combine(projectRoot, screenshotDir, destName);
-                if (!File.Exists(destPath) && File.Exists(rawImagePath))
-                {
-                    var dir = Path.GetDirectoryName(destPath);
-                    if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
-                    File.Copy(rawImagePath, destPath, true);
-                    AssetDatabase.Refresh();
-                }
-                return screenshotDir + "/" + destName;
-            }
-            catch (Exception e)
-            {
-                ConsoleLogger.Error($"[Agent] Failed to stage design reference image: {e.Message}");
-                return null;
-            }
         }
 
         private static string GetMimeType(string ext)

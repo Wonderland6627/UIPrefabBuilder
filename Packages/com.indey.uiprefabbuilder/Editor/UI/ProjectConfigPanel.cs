@@ -165,6 +165,8 @@ namespace Indey.UIPrefabBuilder.UI
             {
                 GUILayout.FlexibleSpace();
 
+                if (GUILayout.Button(new GUIContent("Open", "Open config folder"), EditorStyles.toolbarButton, GUILayout.Width(50)))
+                    OpenConfigFile();
                 if (GUILayout.Button("Refresh", EditorStyles.toolbarButton, GUILayout.Width(54)))
                     RefreshFromDisk();
             }, 85f);
@@ -178,6 +180,16 @@ namespace Indey.UIPrefabBuilder.UI
             _clearFocusNextDraw = true;
             ClearAssetCaches();
             _requestRepaint = true;
+        }
+
+        private void OpenConfigFile() 
+        { 
+            FlushPendingSave();
+            
+            var path = ProjectConfig.ConfigPath; 
+            if (string.IsNullOrEmpty(path) || !System.IO.File.Exists(path)) return;
+
+            EditorUtility.RevealInFinder(path);
         }
 
         #region Basic Info

@@ -713,6 +713,8 @@ namespace Indey.UIPrefabBuilder.UI
 
                 if (GUILayout.Button(new GUIContent("Open", "Open settings folder"), EditorStyles.toolbarButton, GUILayout.Width(50)))
                     OpenBuilderSettingsFolder();
+                if (GUILayout.Button("Refresh", EditorStyles.toolbarButton, GUILayout.Width(54)))
+                    RefreshFromDisk();
             }, 55f);
         }
 
@@ -775,6 +777,18 @@ namespace Indey.UIPrefabBuilder.UI
             if (!System.IO.Directory.Exists(dir))
                 System.IO.Directory.CreateDirectory(dir);
             EditorUtility.RevealInFinder(dir);
+        }
+
+        private void RefreshFromDisk() 
+        { 
+            FlushPendingSave(); 
+            _keyLoaded = false; 
+            EnsureKeyLoaded(); 
+            ProjectConfig.Reload(); 
+            VisionCapabilityProbe.InvalidateCache(); 
+            _fileStatusDirty = true; 
+            _clearFocusNextDraw = true; 
+            RequestRepaint(); 
         }
 
         private static IndexingConfig GetOrCreateIndexingConfig()

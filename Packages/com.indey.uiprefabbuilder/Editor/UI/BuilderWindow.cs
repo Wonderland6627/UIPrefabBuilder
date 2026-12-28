@@ -125,7 +125,10 @@ namespace Indey.UIPrefabBuilder.UI
                     _responseHistoryCount = _agent?.History?.Count ?? 0;
                 }
                 if (_turnTiming && !IsAgentRunning())
+                {
                     FreezeTurnTimer();
+                    PersistSession();
+                }
                 if (_buildingPlan != null && (s == AgentState.Completed || s == AgentState.Error || s == AgentState.Idle))
                 {
                     _buildingPlan.Status = s == AgentState.Completed ? PlanCard.Completed
@@ -1390,6 +1393,7 @@ namespace Indey.UIPrefabBuilder.UI
         private void OnSessionHistoryRestored()
         {
             ResetPlanContext();
+            RestoreTurnTimer(_sessions?.LastLoadedExecutionSeconds ?? 0);
             var card = _bubbles.FindLast(b => b.Plan != null)?.Plan;
             if (card?.Status == PlanCard.Draft && card.TaskId == _agent.History.CurrentTaskId)
             {
@@ -1712,7 +1716,7 @@ namespace Indey.UIPrefabBuilder.UI
         {
             if (_sessions == null || _agent?.History == null) return;
             _lastSessionPersist = EditorApplication.timeSinceStartup;
-            _sessions.SaveCurrentSession(_agent.History, SnapshotBubbles());
+            _sessions.SaveCurrentSession(_agent.History, SnapshotBubbles(), TurnSeconds());
         }
 
         private List<ChatBubble> SnapshotBubbles()
@@ -1756,7 +1760,7 @@ namespace Indey.UIPrefabBuilder.UI
         {
             if (!FlushPlanEdits()) return;
             _titleRequestedSessionId = null;
-            _sessions.SaveCurrentSession(_agent.History, SnapshotBubbles());
+            _sessions.SaveCurrentSession(_agent.History, SnapshotBubbles(), TurnSeconds());
             ResetPlanContext();
             _bubbles.Clear();
             InvalidateBubbleLayouts();
@@ -1871,8 +1875,8 @@ namespace Indey.UIPrefabBuilder.UI
 
         private void BeginTurnTimer()
         {
+            if (_turnTiming) return;
             _turnStartedAt = EditorApplication.timeSinceStartup;
-            _turnElapsed = 0;
             _turnTiming = true;
             _turnVisible = true;
             _needsRepaint = true;
@@ -1882,8 +1886,16 @@ namespace Indey.UIPrefabBuilder.UI
         {
             CloseOpenDirective();
             if (!_turnTiming) return;
-            _turnElapsed = Math.Max(0, EditorApplication.timeSinceStartup - _turnStartedAt);
+            _turnElapsed += Math.Max(0, EditorApplication.timeSinceStartup - _turnStartedAt);
             _turnTiming = false;
+        }
+
+        private void RestoreTurnTimer(double elapsedSeconds)
+        {
+            _turnTiming = false;
+            _turnStartedAt = 0;
+            _turnElapsed = Math.Max(0, elapsedSeconds);
+            _turnVisible = _turnElapsed > 0;
         }
 
         private void ResetTurnTimer()
@@ -1897,7 +1909,7 @@ namespace Indey.UIPrefabBuilder.UI
         private double TurnSeconds()
         {
             if (_turnTiming)
-                return Math.Max(0, EditorApplication.timeSinceStartup - _turnStartedAt);
+                return Math.Max(0, _turnElapsed + Math.Max(0, EditorApplication.timeSinceStartup - _turnStartedAt));
             return Math.Max(0, _turnElapsed);
         }
 

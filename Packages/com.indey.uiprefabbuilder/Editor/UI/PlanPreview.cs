@@ -247,13 +247,17 @@ namespace Indey.UIPrefabBuilder.UI
         private static Rect Place(PlanHierarchyNode node, Rect parent)
         {
             string anchor = (node.anchor ?? "").ToLowerInvariant();
-            float px = anchor.Contains("left") ? 0 : anchor.Contains("right") ? 1 : .5f;
-            float py = anchor.Contains("top") ? 0 : anchor.Contains("bottom") ? 1 : .5f;
+            float ax = anchor.Contains("left") ? 0f : anchor.Contains("right") ? 1f : 0.5f;
+            float ay = anchor.Contains("top") ? 0f : anchor.Contains("bottom") ? 1f : 0.5f;
             bool stretch = anchor.Contains("stretch");
-            float w = (stretch && px == .5f) || node.width <= 0 ? parent.width : node.width;
-            float h = (stretch && py == .5f) || node.height <= 0 ? parent.height : node.height;
-            return new Rect(parent.x + (parent.width - w) * px + node.x,
-                parent.y + (parent.height - h) * py - node.y, w, h);
+            bool stretchX = (stretch && ax == 0.5f) || node.width <= 0f;
+            bool stretchY = (stretch && ay == 0.5f) || node.height <= 0f;
+            float w = stretchX ? parent.width : node.width;
+            float h = stretchY ? parent.height : node.height;
+            // UGUI default pivot is (0.5, 0.5); anchoredPosition offsets the node center from the anchor point.
+            float x = stretchX ? parent.x + node.x : parent.x + parent.width * ax + node.x - w * 0.5f;
+            float y = stretchY ? parent.y - node.y : parent.y + parent.height * ay - node.y - h * 0.5f;
+            return new Rect(x, y, w, h);
         }
 
         private static void DrawNode(UIExecutionPlan plan, PlanHierarchyNode node, Rect rect, float scale,
@@ -591,7 +595,15 @@ namespace Indey.UIPrefabBuilder.UI
             var sprite = binding == null || binding.missing ? null : load(binding.assetPath);
             if (sprite == null || sprite.texture == null)
             {
-                EditorGUI.DrawRect(rect, binding == null ? tint : Color.white);
+                if (binding != null && binding.missing)
+                {
+                    EditorGUI.DrawRect(rect, new Color(0.85f, 0.28f, 0.35f, 0.28f));
+                    DrawRectBorder(rect, 1.5f, new Color(0.95f, 0.38f, 0.42f, 0.85f));
+                }
+                else
+                {
+                    EditorGUI.DrawRect(rect, binding == null ? tint : Color.white);
+                }
                 return;
             }
             var previous = GUI.color;

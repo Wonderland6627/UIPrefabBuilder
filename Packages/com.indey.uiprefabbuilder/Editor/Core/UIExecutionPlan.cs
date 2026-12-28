@@ -253,6 +253,8 @@ namespace Indey.UIPrefabBuilder.Core
         public static string PrefabDigest { get; private set; }
         public static string MatchDigest { get; private set; }
         public static string PreviewDigest { get; private set; }
+        private static readonly List<string> PreviewSheets = new List<string>();
+        private const int MaxPreviewDigestChars = 6000;
 
         public static event Action PlanChanged;
 
@@ -263,6 +265,7 @@ namespace Indey.UIPrefabBuilder.Core
             PrefabDigest = null;
             MatchDigest = null;
             PreviewDigest = null;
+            PreviewSheets.Clear();
             PlanChanged?.Invoke();
         }
 
@@ -292,7 +295,41 @@ namespace Indey.UIPrefabBuilder.Core
 
         public static void RememberPreview(string digest)
         {
-            if (!string.IsNullOrWhiteSpace(digest)) PreviewDigest = digest;
+            if (string.IsNullOrWhiteSpace(digest)) return;
+            var trimmed = digest.Trim();
+            if (PreviewSheets.Contains(trimmed)) return;
+            PreviewSheets.Add(trimmed);
+            RebuildPreviewDigest();
+        }
+
+        private static void RebuildPreviewDigest()
+        {
+            while (PreviewSheets.Count > 1 && EstimatePreviewChars() > MaxPreviewDigestChars)
+                PreviewSheets.RemoveAt(0);
+
+            if (PreviewSheets.Count == 0)
+            {
+                PreviewDigest = null;
+                return;
+            }
+
+            var sb = new StringBuilder();
+            sb.AppendLine("[WORKING MEMORY — preview legends]");
+            for (int i = 0; i < PreviewSheets.Count; i++)
+            {
+                if (PreviewSheets.Count > 1)
+                    sb.Append("--- Sheet #").Append(i + 1).AppendLine(" ---");
+                sb.AppendLine(PreviewSheets[i]);
+            }
+            PreviewDigest = sb.ToString().TrimEnd();
+        }
+
+        private static int EstimatePreviewChars()
+        {
+            int total = 40;
+            for (int i = 0; i < PreviewSheets.Count; i++)
+                total += PreviewSheets[i].Length + 20;
+            return total;
         }
 
         public static void Set(UIExecutionPlan plan, bool locked)

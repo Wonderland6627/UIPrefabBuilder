@@ -25,6 +25,7 @@ namespace Indey.UIPrefabBuilder.UI
         public bool TitleLocked;
         public DateTime CreatedAt;
         public DateTime UpdatedAt;
+        public double TotalExecutionSeconds;
         public int SchemaVersion = 4;
         /// <summary>Short index of the conversation. The full text stays in Messages.</summary>
         public List<SerializedOutline> Outline = new List<SerializedOutline>();
@@ -187,6 +188,7 @@ namespace Indey.UIPrefabBuilder.UI
 
         /// <summary>Raised after a session file has been restored into MessageHistory.</summary>
         public event Action SessionHistoryRestored;
+        public double LastLoadedExecutionSeconds { get; private set; }
 
         public SessionManager()
         {
@@ -214,7 +216,7 @@ namespace Indey.UIPrefabBuilder.UI
             ConsoleLogger.SetSession(_currentId, session.StorageName);
         }
 
-        public void SaveCurrentSession(MessageHistory history, List<ChatBubble> bubbles)
+        public void SaveCurrentSession(MessageHistory history, List<ChatBubble> bubbles, double totalExecutionSeconds = 0)
         {
             if (history == null || history.ArchivedMessages.Count <= 1) return;
             var previous = ReadSession(_currentId, out var previousStem);
@@ -230,6 +232,7 @@ namespace Indey.UIPrefabBuilder.UI
                 StorageName = desired,
                 CreatedAt = previous?.CreatedAt ?? DateTime.Now,
                 UpdatedAt = previous?.UpdatedAt ?? DateTime.Now,
+                TotalExecutionSeconds = Math.Max(0, totalExecutionSeconds),
                 Plans = plans,
                 Outline = BuildOutline(messages),
                 Messages = messages,
@@ -335,6 +338,7 @@ namespace Indey.UIPrefabBuilder.UI
                 DesignImageContext.Clear();
                 SessionImageArchive.RestoreDesignContext(session.StorageName);
                 ApplyDesignMeasurements(session.DesignMeasurements);
+                LastLoadedExecutionSeconds = Math.Max(0, session.TotalExecutionSeconds);
                 SessionHistoryRestored?.Invoke();
             }
             catch (Exception e)

@@ -513,14 +513,16 @@ namespace Indey.UIPrefabBuilder.Core
             {
                 case AgentPhase.PlanStructure:
                     sb.AppendLine("- Measure every distinct mockup region with map_design_rect_batch.");
+                    sb.AppendLine("- If the mockup shows a 3D scene, 3D model, or live camera view behind the UI, leave that area transparent: do NOT create a 2D background Image for it. Only add a transparent touch area (using the project's configured non-rendering raycast component or an alpha=0 Image) if click/drag interaction is clearly needed.");
                     sb.AppendLine("- Read project config and inspect reference prefabs with inspect_prefab_summary.");
                     sb.AppendLine("- Then stop calling PlanStructure tools. The system will move you to ResolveAssets.");
                     break;
                 case AgentPhase.ResolveAssets:
                     sb.AppendLine("- If the user is only greeting, asking who you are or what you can do, asking a conceptual question, or requesting read-only analysis, reply in text and do not call tools. Do not call submit_ui_plan and do not invent an empty plan.");
                     sb.AppendLine("- Match sprites with match_sprite_by_region_batch first, then search_sprites_by_text_batch if needed.");
+                    sb.AppendLine("- Do NOT search for or bind 2D sprites for 3D scene/model/camera areas; keep them empty.");
                     sb.AppendLine("- Call preview_sprites_sheet and LOOK at the contact sheet before choosing a sprite.");
-                    sb.AppendLine("- After a few search/preview rounds, call submit_ui_plan once. Every sprite slot needs a path or a missing binding with analysis for manual assignment. Keep human intent in summary, precise execution data in hierarchyNodes and spriteBindings.");
+                    sb.AppendLine("- After a few search/preview rounds, call submit_ui_plan once. Every sprite slot needs a path (check all preview legends in working memory) or a missing binding with analysis for manual assignment. When multiple nodes reuse the same sprite, share one spriteSlot or list each node explicitly in spriteBindings. Keep human intent in summary, precise execution data in hierarchyNodes and spriteBindings.");
                     break;
                 case AgentPhase.Build:
                     sb.AppendLine("- Build exactly the locked UIExecutionPlan. Do not invent a different hierarchy.");
@@ -2101,8 +2103,7 @@ namespace Indey.UIPrefabBuilder.Core
         private static string BuildPreviewDigest(JObject obj)
         {
             var legend = FormatPreviewLegend(obj);
-            if (string.IsNullOrEmpty(legend)) return null;
-            return "[WORKING MEMORY — latest preview legend]\n" + legend;
+            return string.IsNullOrEmpty(legend) ? null : legend;
         }
 
         private void InjectSearchBudgetNudgeIfNeeded()

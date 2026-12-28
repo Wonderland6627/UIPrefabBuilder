@@ -19,10 +19,13 @@ namespace Indey.UIPrefabBuilder.UI
         private bool _foldSprites = true;
         private bool _foldPrefabs = true;
         private bool _foldComponents;
+        private bool _foldTypography;
         private bool _foldRules;
         private bool _foldDirs = true;
         private bool _foldRefs;
         private float _panelWidth = 300f;
+        private string _typographySyncNotice;
+        private static readonly string[] AutoSizeOptions = { "Unspecified", "Enabled", "Disabled" };
 
         private const double SaveDebounceSeconds = 0.4;
         private const float PreviewSize = 56f;
@@ -147,6 +150,8 @@ namespace Indey.UIPrefabBuilder.UI
             DrawReferencePrefabs(config);
             GUILayout.Space(BuilderStyles.SectionGap);
             DrawComponentOverrides(config);
+            GUILayout.Space(BuilderStyles.SectionGap);
+            DrawTypography(config);
             GUILayout.Space(BuilderStyles.SectionGap);
             DrawRules(config);
             EditorGUI.EndDisabledGroup();
@@ -733,6 +738,241 @@ namespace Indey.UIPrefabBuilder.UI
                 ov.customComponents.RemoveAt(removeIndex);
             }
             EditorGUILayout.EndVertical();
+        }
+
+        #endregion
+
+        #region Typography
+
+        private void DrawTypography(ProjectConfig config)
+        {
+            var typo = config.typography ?? (config.typography = new TypographyConfig());
+            typo.Normalize();
+
+            var summaryCount = typo.fontMapping.Count + typo.stylePresets.Count;
+            if (!BuilderStyles.BeginSectionFoldout(ref _foldTypography, $"Typography ({summaryCount})"))
+                return;
+
+            EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+
+            // Optional host-project sync providers (hidden when none exist)
+            var providers = TextStyleSyncRegistry.GetProviders();
+            if (providers.Count > 0)
+            {
+                EditorGUILayout.BeginHorizontal();
+                for (int i = 0; i < providers.Count; i++)
+                {
+                    var provider = providers[i];
+                    var label = string.IsNullOrWhiteSpace(provider.DisplayName)
+                        ? "Sync Typography"
+                        : $"Sync: {provider.DisplayName}";
+                    if (!GUILayout.Button(label, EditorStyles.miniButton)) continue;
+
+                    RecordUndo("Sync Typography");
+                    try
+                    {
+                        if (provider.TrySync(typo, out var summary))
+                        {
+                            typo.Normalize();
+                            _typographySyncNotice = string.IsNullOrWhiteSpace(summary) ? "Typography synced." : summary;
+                        }
+                        else
+                        {
+                            _typographySyncNotice = string.IsNullOrWhiteSpace(summary) ? "Sync skipped." : summary;
+                        }
+                    }
+                    catch (Exception e)
+                    {
+                        _typographySyncNotice = $"Sync failed: {e.Message}";
+                    }
+                }
+                EditorGUILayout.EndHorizontal();
+
+                if (!string.IsNullOrEmpty(_typographySyncNotice))
+                    EditorGUILayout.HelpBox(_typographySyncNotice, MessageType.Info);
+
+                GUILayout.Space(BuilderStyles.SubGap);
+            }
+
+            EditorGUI.BeginChangeCheck();
+            var newManageMat = EditorGUILayout.ToggleLeft(
+                new GUIContent(
+                    "Manage Material By Component",
+                    "Enable when the text component manages its own outline/shadow material. Blocks manual outlineWidth/fontMaterial edits in set_text_properties."),
+                typo.manageMaterialByComponent);
+            if (EditorGUI.EndChangeCheck())
+            {
+                RecordUndo("Toggle Typography Material Guard");
+                typo.manageMaterialByComponent = newManageMat;
+            }
+
+            GUILayout.Space(BuilderStyles.SubGap);
+            DrawTypographyFontMapping(typo);
+            GUILayout.Space(BuilderStyles.SubGap);
+            DrawTypographyStylePresets(typo);
+
+            EditorGUILayout.EndVertical();
+        }
+
+        private void DrawTypographyFontMapping(TypographyConfig typo)
+        {
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Label($"Font Mapping ({typo.fontMapping.Count})", BuilderStyles.SectionLabel);
+            GUILayout.FlexibleSpace();
+            if (GUILayout.Button("+", EditorStyles.miniButton, GUILayout.Width(BuilderStyles.AddIconWidth)))
+            {
+                RecordUndo("Add Font Role");
+                typo.fontMapping.Add(new FontRoleEntry());
+            }
+            EditorGUILayout.EndHorizontal();
+
+            int removeIdx = -1;
+            for (int i = 0; i < typo.fontMapping.Count; i++)
+            {
+                var entry = typo.fontMapping[i];
+                if (entry == null) continue;
+
+                EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+                EditorGUI.BeginChangeCheck();
+
+                var newRole = EditorGUILayout.TextField("Role", entry.role);
+                var currentAsset = !string.IsNullOrEmpty(entry.fontAssetPath)
+                    ? AssetDatabase.LoadMainAssetAtPath(entry.fontAssetPath)
+                    : null;
+                var pickedAsset = EditorGUILayout.ObjectField("Font Asset", currentAsset, typeof(UnityEngine.Object), false);
+                var newPath = pickedAsset != currentAsset
+                    ? (pickedAsset != null ? AssetDatabase.GetAssetPath(pickedAsset) : "")
+                    : EditorGUILayout.TextField("Asset Path", entry.fontAssetPath);
+                var newDesc = EditorGUILayout.TextField("Desc", entry.description);
+
+                if (EditorGUI.EndChangeCheck())
+                {
+                    RecordUndo("Edit Font Role");
+                    entry.role = newRole;
+                    entry.fontAssetPath = ProjectConfig.NormalizeAssetPath(newPath);
+                    entry.description = newDesc;
+                }
+
+                EditorGUILayout.BeginHorizontal();
+                GUILayout.FlexibleSpace();
+                if (GUILayout.Button("Remove", EditorStyles.miniButton, GUILayout.Width(55)))
+                    removeIdx = i;
+                EditorGUILayout.EndHorizontal();
+                EditorGUILayout.EndVertical();
+            }
+
+            if (removeIdx >= 0)
+            {
+                RecordUndo("Remove Font Role");
+                typo.fontMapping.RemoveAt(removeIdx);
+            }
+        }
+
+        private void DrawTypographyStylePresets(TypographyConfig typo)
+        {
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Label($"Style Presets ({typo.stylePresets.Count})", BuilderStyles.SectionLabel);
+            GUILayout.FlexibleSpace();
+            if (GUILayout.Button("+", EditorStyles.miniButton, GUILayout.Width(BuilderStyles.AddIconWidth)))
+            {
+                RecordUndo("Add Text Style Preset");
+                typo.stylePresets.Add(new TextStylePreset());
+            }
+            EditorGUILayout.EndHorizontal();
+
+            int removePresetIdx = -1;
+            for (int i = 0; i < typo.stylePresets.Count; i++)
+            {
+                var preset = typo.stylePresets[i];
+                if (preset == null) continue;
+                if (preset.customFields == null) preset.customFields = new List<SerializedFieldEntry>();
+
+                EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+                EditorGUI.BeginChangeCheck();
+
+                var newName = EditorGUILayout.TextField("Name", preset.name);
+                var newUsage = EditorGUILayout.TextField("Usage", preset.usage);
+                var newFontRole = EditorGUILayout.TextField("Font Role", preset.fontRole);
+                var newFontSize = EditorGUILayout.FloatField("Font Size (0=auto)", preset.fontSize);
+                var newColorHex = EditorGUILayout.TextField("Color Hex", preset.colorHex);
+                var newFontStyle = EditorGUILayout.TextField("Font Style", preset.fontStyle);
+
+                int autoIdx = preset.autoSizing > 0 ? 1 : (preset.autoSizing < 0 ? 2 : 0);
+                var newAutoIdx = EditorGUILayout.Popup("Auto Sizing", autoIdx, AutoSizeOptions);
+                var newAutoSizing = newAutoIdx == 1 ? 1 : (newAutoIdx == 2 ? -1 : 0);
+
+                float newMin = preset.fontSizeMin;
+                float newMax = preset.fontSizeMax;
+                if (newAutoSizing > 0)
+                {
+                    newMin = EditorGUILayout.FloatField("Font Size Min", preset.fontSizeMin);
+                    newMax = EditorGUILayout.FloatField("Font Size Max", preset.fontSizeMax);
+                }
+
+                if (EditorGUI.EndChangeCheck())
+                {
+                    RecordUndo("Edit Text Style Preset");
+                    preset.name = newName;
+                    preset.usage = newUsage;
+                    preset.fontRole = newFontRole;
+                    preset.fontSize = Mathf.Max(0f, newFontSize);
+                    preset.colorHex = newColorHex;
+                    preset.fontStyle = newFontStyle;
+                    preset.autoSizing = newAutoSizing;
+                    preset.fontSizeMin = Mathf.Max(0f, newMin);
+                    preset.fontSizeMax = Mathf.Max(0f, newMax);
+                }
+
+                // Optional custom serialized fields
+                EditorGUILayout.BeginHorizontal();
+                GUILayout.Label($"Custom Fields ({preset.customFields.Count})", EditorStyles.miniLabel);
+                GUILayout.FlexibleSpace();
+                if (GUILayout.Button("+ Field", EditorStyles.miniButton, GUILayout.Width(55)))
+                {
+                    RecordUndo("Add Preset Custom Field");
+                    preset.customFields.Add(new SerializedFieldEntry());
+                }
+                EditorGUILayout.EndHorizontal();
+
+                int removeFieldIdx = -1;
+                for (int f = 0; f < preset.customFields.Count; f++)
+                {
+                    var cf = preset.customFields[f];
+                    if (cf == null) continue;
+                    EditorGUILayout.BeginHorizontal();
+                    EditorGUI.BeginChangeCheck();
+                    var newKey = EditorGUILayout.TextField(cf.key);
+                    var newVal = EditorGUILayout.TextField(cf.value);
+                    if (EditorGUI.EndChangeCheck())
+                    {
+                        RecordUndo("Edit Preset Custom Field");
+                        cf.key = newKey;
+                        cf.value = newVal;
+                    }
+                    if (GUILayout.Button("x", EditorStyles.miniButton, GUILayout.Width(20)))
+                        removeFieldIdx = f;
+                    EditorGUILayout.EndHorizontal();
+                }
+
+                if (removeFieldIdx >= 0)
+                {
+                    RecordUndo("Remove Preset Custom Field");
+                    preset.customFields.RemoveAt(removeFieldIdx);
+                }
+
+                EditorGUILayout.BeginHorizontal();
+                GUILayout.FlexibleSpace();
+                if (GUILayout.Button("Remove", EditorStyles.miniButton, GUILayout.Width(55)))
+                    removePresetIdx = i;
+                EditorGUILayout.EndHorizontal();
+                EditorGUILayout.EndVertical();
+            }
+
+            if (removePresetIdx >= 0)
+            {
+                RecordUndo("Remove Text Style Preset");
+                typo.stylePresets.RemoveAt(removePresetIdx);
+            }
         }
 
         #endregion

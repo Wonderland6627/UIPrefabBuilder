@@ -24,6 +24,7 @@ namespace Indey.UIPrefabBuilder.Config
         public List<SpriteEntry> spriteMapping = new List<SpriteEntry>();
         public List<PrefabEntry> prefabMapping = new List<PrefabEntry>();
         public ComponentOverrides componentOverrides = new ComponentOverrides();
+        public TypographyConfig typography = new TypographyConfig();
         public List<string> rules = new List<string>();
         public IndexingConfig indexingConfig = new IndexingConfig();
         public List<AssetDirectoryEntry> assetDirectories = new List<AssetDirectoryEntry>();
@@ -239,6 +240,8 @@ namespace Indey.UIPrefabBuilder.Config
             if (cfg.spriteMapping == null) cfg.spriteMapping = new List<SpriteEntry>();
             if (cfg.prefabMapping == null) cfg.prefabMapping = new List<PrefabEntry>();
             if (cfg.componentOverrides == null) cfg.componentOverrides = new ComponentOverrides();
+            if (cfg.typography == null) cfg.typography = new TypographyConfig();
+            cfg.typography.Normalize();
             if (cfg.rules == null) cfg.rules = new List<string>();
             if (cfg.indexingConfig == null) cfg.indexingConfig = new IndexingConfig();
             if (cfg.assetDirectories == null) cfg.assetDirectories = new List<AssetDirectoryEntry>();
@@ -289,6 +292,7 @@ namespace Indey.UIPrefabBuilder.Config
             return spriteMapping.Count > 0
                 || prefabMapping.Count > 0
                 || componentOverrides.HasOverrides()
+                || (typography != null && typography.HasAny())
                 || rules.Count > 0
                 || !string.IsNullOrEmpty(basicInfo.projectNotes)
                 || (assetDirectories != null && assetDirectories.Count > 0)
@@ -448,6 +452,10 @@ namespace Indey.UIPrefabBuilder.Config
                 sb.AppendLine();
             }
 
+            // Typography
+            if (typography != null && typography.HasAny())
+                typography.AppendPromptSection(sb);
+
             // Rules
             var activeRules = GetActiveRules();
             if (activeRules.Count > 0)
@@ -532,6 +540,7 @@ namespace Indey.UIPrefabBuilder.Config
             if (!string.IsNullOrEmpty(componentOverrides.inputFieldComponent))
                 overrides["inputField"] = componentOverrides.inputFieldComponent;
             obj["componentOverrides"] = overrides;
+            obj["typography"] = typography != null ? typography.ToSummaryJson() : new JObject();
 
             var rulesArr = new Newtonsoft.Json.Linq.JArray();
             foreach (var r in rules)
@@ -663,6 +672,221 @@ namespace Indey.UIPrefabBuilder.Config
         public string role = "";
         public string typeName = "";
         public string description = "";
+    }
+
+    [Serializable]
+    public class TypographyConfig
+    {
+        public bool manageMaterialByComponent;
+        public List<FontRoleEntry> fontMapping = new List<FontRoleEntry>();
+        public List<TextStylePreset> stylePresets = new List<TextStylePreset>();
+
+        public void Normalize()
+        {
+            if (fontMapping == null) fontMapping = new List<FontRoleEntry>();
+            if (stylePresets == null) stylePresets = new List<TextStylePreset>();
+            for (int i = 0; i < stylePresets.Count; i++)
+            {
+                if (stylePresets[i] == null) continue;
+                if (stylePresets[i].customFields == null)
+                    stylePresets[i].customFields = new List<SerializedFieldEntry>();
+            }
+        }
+
+        public bool HasAny()
+        {
+            if (manageMaterialByComponent) return true;
+            if (fontMapping != null && fontMapping.Exists(e => e != null && !string.IsNullOrWhiteSpace(e.role) && !string.IsNullOrWhiteSpace(e.fontAssetPath)))
+                return true;
+            if (stylePresets != null && stylePresets.Exists(p => p != null && !string.IsNullOrWhiteSpace(p.name)))
+                return true;
+            return false;
+        }
+
+        public string FindFontAssetPath(string role)
+        {
+            if (string.IsNullOrWhiteSpace(role) || fontMapping == null) return null;
+            var trimmed = role.Trim();
+            foreach (var entry in fontMapping)
+            {
+                if (entry == null || string.IsNullOrWhiteSpace(entry.role) || string.IsNullOrWhiteSpace(entry.fontAssetPath))
+                    continue;
+                if (string.Equals(entry.role.Trim(), trimmed, StringComparison.OrdinalIgnoreCase))
+                    return ProjectConfig.NormalizeAssetPath(entry.fontAssetPath);
+            }
+            return null;
+        }
+
+        public TextStylePreset FindStylePreset(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name) || stylePresets == null) return null;
+            var trimmed = name.Trim();
+            foreach (var preset in stylePresets)
+            {
+                if (preset == null || string.IsNullOrWhiteSpace(preset.name)) continue;
+                if (string.Equals(preset.name.Trim(), trimmed, StringComparison.OrdinalIgnoreCase))
+                    return preset;
+            }
+            return null;
+        }
+
+        public void AppendPromptSection(StringBuilder sb)
+        {
+            sb.AppendLine("### Typography & Text Styles (MUST FOLLOW)");
+            if (manageMaterialByComponent)
+                sb.AppendLine("- Material Management: Text outline/shadow materials are managed by the text component itself. Do NOT pass `outlineWidth`/`outlineR/G/B/A` or manually edit `fontMaterial`; use `stylePreset` or `customFields` in `set_text_properties(_batch)`.");
+
+            var validFonts = fontMapping != null
+                ? fontMapping.FindAll(e => e != null && !string.IsNullOrWhiteSpace(e.role) && !string.IsNullOrWhiteSpace(e.fontAssetPath))
+                : null;
+            if (validFonts != null && validFonts.Count > 0)
+            {
+                sb.AppendLine("- Font Mapping (pass `fontRole` in `set_text_properties(_batch)`):");
+                foreach (var entry in validFonts)
+                {
+                    sb.Append($"  - `{entry.role}` → {ProjectConfig.NormalizeAssetPath(entry.fontAssetPath)}");
+                    if (!string.IsNullOrWhiteSpace(entry.description))
+                        sb.Append($" ({entry.description})");
+                    sb.AppendLine();
+                }
+            }
+
+            var validPresets = stylePresets != null
+                ? stylePresets.FindAll(p => p != null && !string.IsNullOrWhiteSpace(p.name))
+                : null;
+            if (validPresets != null && validPresets.Count > 0)
+            {
+                sb.AppendLine("- Style Presets (pass `stylePreset` in `set_text_properties(_batch)`; explicit args override preset defaults):");
+                foreach (var preset in validPresets)
+                {
+                    sb.Append($"  - `{preset.name}`");
+                    if (!string.IsNullOrWhiteSpace(preset.usage))
+                        sb.Append($" ({preset.usage})");
+                    var details = BuildPresetDetailList(preset);
+                    if (details.Count > 0)
+                        sb.Append(": ").Append(string.Join(", ", details));
+                    sb.AppendLine();
+                }
+            }
+            sb.AppendLine();
+        }
+
+        private static List<string> BuildPresetDetailList(TextStylePreset preset)
+        {
+            var list = new List<string>();
+            if (!string.IsNullOrWhiteSpace(preset.fontRole)) list.Add($"fontRole={preset.fontRole}");
+            if (preset.fontSize > 0f) list.Add($"fontSize={preset.fontSize:0.##}");
+            if (!string.IsNullOrWhiteSpace(preset.colorHex)) list.Add($"color={preset.colorHex}");
+            if (!string.IsNullOrWhiteSpace(preset.fontStyle)) list.Add($"fontStyle={preset.fontStyle}");
+            if (preset.autoSizing != 0)
+            {
+                var range = preset.autoSizing > 0 && (preset.fontSizeMin > 0f || preset.fontSizeMax > 0f)
+                    ? $"({preset.fontSizeMin:0.##}-{preset.fontSizeMax:0.##})"
+                    : "";
+                list.Add($"autoSize={(preset.autoSizing > 0 ? "true" : "false")}{range}");
+            }
+            if (preset.customFields != null && preset.customFields.Count > 0)
+            {
+                var cfParts = new List<string>();
+                foreach (var cf in preset.customFields)
+                {
+                    if (cf == null || string.IsNullOrWhiteSpace(cf.key)) continue;
+                    cfParts.Add($"{cf.key}={cf.value}");
+                }
+                if (cfParts.Count > 0)
+                    list.Add($"customFields={{{string.Join(", ", cfParts)}}}");
+            }
+            return list;
+        }
+
+        public JObject ToSummaryJson()
+        {
+            var obj = new JObject
+            {
+                ["manageMaterialByComponent"] = manageMaterialByComponent
+            };
+
+            var fontsArr = new JArray();
+            if (fontMapping != null)
+            {
+                foreach (var f in fontMapping)
+                {
+                    if (f == null || string.IsNullOrWhiteSpace(f.role)) continue;
+                    fontsArr.Add(new JObject
+                    {
+                        ["role"] = f.role,
+                        ["fontAssetPath"] = ProjectConfig.NormalizeAssetPath(f.fontAssetPath),
+                        ["description"] = f.description ?? ""
+                    });
+                }
+            }
+            obj["fontMapping"] = fontsArr;
+
+            var presetsArr = new JArray();
+            if (stylePresets != null)
+            {
+                foreach (var p in stylePresets)
+                {
+                    if (p == null || string.IsNullOrWhiteSpace(p.name)) continue;
+                    var pObj = new JObject
+                    {
+                        ["name"] = p.name,
+                        ["usage"] = p.usage ?? "",
+                        ["fontRole"] = p.fontRole ?? ""
+                    };
+                    if (p.fontSize > 0f) pObj["fontSize"] = p.fontSize;
+                    if (!string.IsNullOrWhiteSpace(p.colorHex)) pObj["colorHex"] = p.colorHex;
+                    if (!string.IsNullOrWhiteSpace(p.fontStyle)) pObj["fontStyle"] = p.fontStyle;
+                    if (p.autoSizing != 0) pObj["enableAutoSizing"] = p.autoSizing > 0;
+                    if (p.fontSizeMin > 0f) pObj["fontSizeMin"] = p.fontSizeMin;
+                    if (p.fontSizeMax > 0f) pObj["fontSizeMax"] = p.fontSizeMax;
+                    if (p.customFields != null && p.customFields.Count > 0)
+                    {
+                        var cfObj = new JObject();
+                        foreach (var cf in p.customFields)
+                        {
+                            if (cf == null || string.IsNullOrWhiteSpace(cf.key)) continue;
+                            cfObj[cf.key] = cf.value ?? "";
+                        }
+                        if (cfObj.Count > 0) pObj["customFields"] = cfObj;
+                    }
+                    presetsArr.Add(pObj);
+                }
+            }
+            obj["stylePresets"] = presetsArr;
+            return obj;
+        }
+    }
+
+    [Serializable]
+    public class FontRoleEntry
+    {
+        public string role = "";
+        public string fontAssetPath = "";
+        public string description = "";
+    }
+
+    [Serializable]
+    public class TextStylePreset
+    {
+        public string name = "";
+        public string usage = "";
+        public string fontRole = "";
+        public float fontSize;
+        public string colorHex = "";
+        public string fontStyle = "";
+        /// <summary>0 = unspecified, 1 = enabled, -1 = disabled (Unity-serializable tri-state).</summary>
+        public int autoSizing;
+        public float fontSizeMin;
+        public float fontSizeMax;
+        public List<SerializedFieldEntry> customFields = new List<SerializedFieldEntry>();
+    }
+
+    [Serializable]
+    public class SerializedFieldEntry
+    {
+        public string key = "";
+        public string value = "";
     }
 
     internal sealed class ProjectConfigUndoHost : ScriptableObject

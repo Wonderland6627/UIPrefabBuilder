@@ -342,6 +342,7 @@ namespace Indey.UIPrefabBuilder.Skills
                 obj["text"] = text.text;
                 obj["fontSize"] = text.fontSize;
                 obj["textColor"] = text.color.ToString();
+                AttachCustomFields(obj, text);
             }
             else
             {
@@ -353,6 +354,7 @@ namespace Indey.UIPrefabBuilder.Skills
                     obj["text"] = p.GetValue(c) as string ?? "";
                     var fs = c.GetType().GetProperty("fontSize");
                     if (fs != null) obj["fontSize"] = Convert.ToInt32(fs.GetValue(c) ?? 0);
+                    AttachCustomFields(obj, c);
                     break;
                 }
             }
@@ -385,6 +387,17 @@ namespace Indey.UIPrefabBuilder.Skills
                 current = child.gameObject;
             }
             return current;
+        }
+
+        private static void AttachCustomFields(JObject obj, Component c)
+        {
+            var fields = ComponentHelper.CollectDeclaredSerializedFields(c);
+            if (fields.Count == 0) return;
+
+            var cf = new JObject();
+            for (int i = 0; i < fields.Count; i++)
+                cf[fields[i].Key] = fields[i].Value;
+            obj["customFields"] = cf;
         }
 
         private static string Error(string message)

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using Indey.UIPrefabBuilder.Config;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.UI;
@@ -129,6 +130,9 @@ namespace Indey.UIPrefabBuilder.Skills
             public float? FontSizeMin;
             public float? FontSizeMax;
             public bool? EnableWordWrapping;
+            public string FontRole;
+            public string StylePreset;
+            public Dictionary<string, string> CustomFields;
 
             public bool HasTMPOnlyRequest =>
                 OutlineWidth.HasValue || OutlineColor.HasValue || CharacterSpacing.HasValue
@@ -160,16 +164,109 @@ namespace Indey.UIPrefabBuilder.Skills
             if (redirectedPath != null)
                 notes.Add($"'{go.name}' has no Text/TMP component of its own — the style was applied to its text child '{redirectedPath}'. Target that child directly next time.");
 
+            var resolved = ResolveTypographyStyle(style, notes, out var resolvedCustomFields);
+
             Undo.RecordObject(comp, "Text Props");
             var legacy = comp as Text;
-            if (legacy != null) ApplyLegacyTextStyle(legacy, style, notes);
-            else ApplyTMPTextStyle(comp, style, notes);
+            if (legacy != null) ApplyLegacyTextStyle(legacy, resolved, notes);
+            else ApplyTMPTextStyle(comp, resolved, notes);
 
-            SyncInputFieldText(comp, style, notes);
+            if (resolvedCustomFields != null && resolvedCustomFields.Count > 0)
+            {
+                TrySetSerializedFields(comp, resolvedCustomFields, notes);
+                if (legacy == null) ForceTMPMeshUpdate(comp);
+            }
+
+            SyncInputFieldText(comp, resolved, notes);
 
             EditorUtility.SetDirty(comp);
             if (notes.Count > 0) message = string.Join(" ", notes);
             return true;
+        }
+
+        private static TextStyleArgs ResolveTypographyStyle(TextStyleArgs input, List<string> notes, out Dictionary<string, string> customFields)
+        {
+            customFields = null;
+            var typography = ProjectConfig.Current?.typography;
+            var resolved = new TextStyleArgs
+            {
+                Text = input.Text,
+                FontSize = input.FontSize,
+                Alignment = input.Alignment,
+                FontStyle = input.FontStyle,
+                Color = input.Color,
+                Overflow = input.Overflow,
+                FontAssetPath = input.FontAssetPath,
+                OutlineWidth = input.OutlineWidth,
+                OutlineColor = input.OutlineColor,
+                CharacterSpacing = input.CharacterSpacing,
+                LineSpacing = input.LineSpacing,
+                EnableAutoSizing = input.EnableAutoSizing,
+                FontSizeMin = input.FontSizeMin,
+                FontSizeMax = input.FontSizeMax,
+                EnableWordWrapping = input.EnableWordWrapping,
+                FontRole = input.FontRole,
+                StylePreset = input.StylePreset
+            };
+
+            if (!string.IsNullOrWhiteSpace(input.StylePreset))
+            {
+                var preset = typography?.FindStylePreset(input.StylePreset);
+                if (preset == null)
+                {
+                    notes.Add($"Typography stylePreset '{input.StylePreset}' was not found in ProjectConfig.");
+                }
+                else
+                {
+                    if (string.IsNullOrWhiteSpace(resolved.FontRole) && !string.IsNullOrWhiteSpace(preset.fontRole))
+                        resolved.FontRole = preset.fontRole;
+                    if (!resolved.FontSize.HasValue && preset.fontSize > 0f)
+                        resolved.FontSize = preset.fontSize;
+                    if (!resolved.Color.HasValue && !string.IsNullOrWhiteSpace(preset.colorHex)
+                        && ColorUtility.TryParseHtmlString(preset.colorHex.Trim(), out var presetColor))
+                        resolved.Color = presetColor;
+                    if (string.IsNullOrWhiteSpace(resolved.FontStyle) && !string.IsNullOrWhiteSpace(preset.fontStyle))
+                        resolved.FontStyle = preset.fontStyle;
+                    if (!resolved.EnableAutoSizing.HasValue && preset.autoSizing != 0)
+                        resolved.EnableAutoSizing = preset.autoSizing > 0;
+                    if (!resolved.FontSizeMin.HasValue && preset.fontSizeMin > 0f)
+                        resolved.FontSizeMin = preset.fontSizeMin;
+                    if (!resolved.FontSizeMax.HasValue && preset.fontSizeMax > 0f)
+                        resolved.FontSizeMax = preset.fontSizeMax;
+
+                    if (preset.customFields != null && preset.customFields.Count > 0)
+                    {
+                        customFields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var cf in preset.customFields)
+                        {
+                            if (cf == null || string.IsNullOrWhiteSpace(cf.key)) continue;
+                            customFields[cf.key.Trim()] = cf.value ?? "";
+                        }
+                    }
+                }
+            }
+
+            if (input.CustomFields != null && input.CustomFields.Count > 0)
+            {
+                if (customFields == null)
+                    customFields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var pair in input.CustomFields)
+                {
+                    if (string.IsNullOrWhiteSpace(pair.Key)) continue;
+                    customFields[pair.Key.Trim()] = pair.Value ?? "";
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(resolved.FontAssetPath) && !string.IsNullOrWhiteSpace(resolved.FontRole))
+            {
+                var mappedPath = typography?.FindFontAssetPath(resolved.FontRole);
+                if (!string.IsNullOrEmpty(mappedPath))
+                    resolved.FontAssetPath = mappedPath;
+                else
+                    notes.Add($"Typography fontRole '{resolved.FontRole}' was not found in ProjectConfig fontMapping.");
+            }
+
+            return resolved;
         }
 
         /// <summary>
@@ -348,7 +445,12 @@ namespace Indey.UIPrefabBuilder.Skills
                 ApplyTMPFontAsset(c, style.FontAssetPath, notes);
 
             if (style.OutlineWidth.HasValue || style.OutlineColor.HasValue)
-                ApplyTMPOutline(c, style.OutlineWidth, style.OutlineColor, notes);
+            {
+                if (ProjectConfig.Current?.typography != null && ProjectConfig.Current.typography.manageMaterialByComponent)
+                    notes.Add("Project typography has manageMaterialByComponent enabled — skipped manual outline/fontMaterial edit. Use `stylePreset` or `customFields` instead.");
+                else
+                    ApplyTMPOutline(c, style.OutlineWidth, style.OutlineColor, notes);
+            }
 
             ForceTMPMeshUpdate(c);
 
@@ -782,11 +884,15 @@ namespace Indey.UIPrefabBuilder.Skills
 
         public static bool SetComponentProperty(GameObject go, string typeName, string propertyName, string value, string assetPath)
         {
+            if (go == null || string.IsNullOrEmpty(propertyName)) return false;
             var type = FindComponentType(typeName);
             if (type == null) return false;
 
             var comp = go.GetComponent(type);
             if (comp == null) return false;
+
+            if (TrySetSerializedProperty(comp, propertyName, value, assetPath))
+                return true;
 
             Undo.RecordObject(comp, "Set Property");
 
@@ -794,17 +900,205 @@ namespace Indey.UIPrefabBuilder.Skills
             if (prop != null && prop.CanWrite)
             {
                 var converted = ConvertValue(value, prop.PropertyType, assetPath);
-                if (converted != null) { prop.SetValue(comp, converted); EditorUtility.SetDirty(comp); return true; }
+                if (converted != null)
+                {
+                    prop.SetValue(comp, converted);
+                    InvokeOnValidate(comp);
+                    EditorUtility.SetDirty(comp);
+                    return true;
+                }
             }
 
             var field = type.GetField(propertyName, BindingFlags.Instance | BindingFlags.Public | BindingFlags.IgnoreCase);
             if (field != null)
             {
                 var converted = ConvertValue(value, field.FieldType, assetPath);
-                if (converted != null) { field.SetValue(comp, converted); EditorUtility.SetDirty(comp); return true; }
+                if (converted != null)
+                {
+                    field.SetValue(comp, converted);
+                    InvokeOnValidate(comp);
+                    EditorUtility.SetDirty(comp);
+                    return true;
+                }
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// 通过 SerializedObject 批量写入组件序列化字段（支持 private/protected [SerializeField]），
+        /// 结束后统一 ApplyModifiedProperties 并触发 OnValidate。
+        /// </summary>
+        public static bool TrySetSerializedFields(Component comp, IDictionary<string, string> fields, List<string> notes = null)
+        {
+            if (comp == null || fields == null || fields.Count == 0) return false;
+
+            var so = new SerializedObject(comp);
+            so.Update();
+            bool anyChanged = false;
+
+            foreach (var pair in fields)
+            {
+                if (string.IsNullOrWhiteSpace(pair.Key)) continue;
+                var sp = FindSerializedPropertyIgnoreCase(so, pair.Key.Trim());
+                if (sp == null)
+                {
+                    notes?.Add($"Serialized field '{pair.Key}' was not found on {comp.GetType().Name}.");
+                    continue;
+                }
+
+                if (ApplySerializedPropertyValue(sp, pair.Value, null))
+                    anyChanged = true;
+                else
+                    notes?.Add($"Failed to assign '{pair.Value}' to serialized field '{sp.name}' ({sp.propertyType}) on {comp.GetType().Name}.");
+            }
+
+            if (!anyChanged) return false;
+
+            so.ApplyModifiedProperties();
+            InvokeOnValidate(comp);
+            EditorUtility.SetDirty(comp);
+            return true;
+        }
+
+        private static bool TrySetSerializedProperty(Component comp, string propertyName, string value, string assetPath)
+        {
+            var so = new SerializedObject(comp);
+            so.Update();
+            var sp = FindSerializedPropertyIgnoreCase(so, propertyName);
+            if (sp == null) return false;
+            if (!ApplySerializedPropertyValue(sp, value, assetPath)) return false;
+
+            so.ApplyModifiedProperties();
+            InvokeOnValidate(comp);
+            EditorUtility.SetDirty(comp);
+            return true;
+        }
+
+        private static SerializedProperty FindSerializedPropertyIgnoreCase(SerializedObject so, string name)
+        {
+            var exact = so.FindProperty(name);
+            if (exact != null) return exact;
+
+            var iter = so.GetIterator();
+            if (!iter.NextVisible(true)) return null;
+            do
+            {
+                if (string.Equals(iter.name, name, StringComparison.OrdinalIgnoreCase))
+                    return so.FindProperty(iter.propertyPath);
+            }
+            while (iter.NextVisible(false));
+            return null;
+        }
+
+        private static bool ApplySerializedPropertyValue(SerializedProperty sp, string value, string assetPath)
+        {
+            if (sp == null) return false;
+            switch (sp.propertyType)
+            {
+                case SerializedPropertyType.Integer:
+                    if (!int.TryParse(value, out var iv)) return false;
+                    sp.intValue = iv;
+                    return true;
+                case SerializedPropertyType.Boolean:
+                    if (bool.TryParse(value, out var bv)) { sp.boolValue = bv; return true; }
+                    if (int.TryParse(value, out var bi)) { sp.boolValue = bi != 0; return true; }
+                    return false;
+                case SerializedPropertyType.Float:
+                    if (!float.TryParse(value, out var fv)) return false;
+                    sp.floatValue = fv;
+                    return true;
+                case SerializedPropertyType.String:
+                    sp.stringValue = value ?? "";
+                    return true;
+                case SerializedPropertyType.Enum:
+                    if (int.TryParse(value, out var enumInt))
+                    {
+                        sp.intValue = enumInt;
+                        return true;
+                    }
+                    var names = sp.enumNames;
+                    for (int i = 0; i < names.Length; i++)
+                    {
+                        if (string.Equals(names[i], value, StringComparison.OrdinalIgnoreCase))
+                        {
+                            sp.enumValueIndex = i;
+                            return true;
+                        }
+                    }
+                    return false;
+                case SerializedPropertyType.Color:
+                    var c = ConvertValue(value, typeof(Color), null);
+                    if (!(c is Color col)) return false;
+                    sp.colorValue = col;
+                    return true;
+                case SerializedPropertyType.Vector2:
+                    var v2 = ConvertValue(value, typeof(Vector2), null);
+                    if (!(v2 is Vector2 vec2)) return false;
+                    sp.vector2Value = vec2;
+                    return true;
+                case SerializedPropertyType.Vector3:
+                    var v3 = ConvertValue(value, typeof(Vector3), null);
+                    if (!(v3 is Vector3 vec3)) return false;
+                    sp.vector3Value = vec3;
+                    return true;
+                case SerializedPropertyType.ObjectReference:
+                    var path = !string.IsNullOrEmpty(assetPath) ? assetPath : value;
+                    if (string.IsNullOrEmpty(path))
+                    {
+                        sp.objectReferenceValue = null;
+                        return true;
+                    }
+                    var obj = AssetDatabase.LoadMainAssetAtPath(path);
+                    if (obj == null) return false;
+                    sp.objectReferenceValue = obj;
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        public static void InvokeOnValidate(Component comp)
+        {
+            if (comp == null) return;
+            for (var t = comp.GetType(); t != null && t != typeof(MonoBehaviour) && t != typeof(Component); t = t.BaseType)
+            {
+                var m = t.GetMethod("OnValidate", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+                if (m == null || m.GetParameters().Length != 0) continue;
+                try { m.Invoke(comp, null); } catch { }
+                return;
+            }
+        }
+
+        /// <summary>
+        /// 收集自定义组件子类自身声明的 [SerializeField] 基础类型字段（排除 UnityEngine.UI / TMPro 标准基类）。
+        /// </summary>
+        public static List<KeyValuePair<string, string>> CollectDeclaredSerializedFields(Component comp)
+        {
+            var result = new List<KeyValuePair<string, string>>();
+            if (comp == null) return result;
+
+            var type = comp.GetType();
+            var ns = type.Namespace ?? "";
+            if (ns.StartsWith("UnityEngine", StringComparison.Ordinal) || ns.StartsWith("TMPro", StringComparison.Ordinal))
+                return result;
+
+            var flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+            foreach (var f in type.GetFields(flags))
+            {
+                if (f.IsStatic || f.IsInitOnly || f.IsNotSerialized) continue;
+                if (!f.IsPublic && f.GetCustomAttribute<SerializeField>() == null) continue;
+                var ft = f.FieldType;
+                if (ft != typeof(int) && ft != typeof(float) && ft != typeof(bool) && ft != typeof(string) && !ft.IsEnum)
+                    continue;
+                try
+                {
+                    var val = f.GetValue(comp);
+                    result.Add(new KeyValuePair<string, string>(f.Name, val != null ? val.ToString() : ""));
+                }
+                catch { }
+            }
+            return result;
         }
 
         private static object ConvertValue(string value, Type targetType, string assetPath)

@@ -38,6 +38,7 @@ namespace Indey.UIPrefabBuilder.Skills
                 {
                     sb.AppendLine($"    text=\"{txt.text}\" fontSize={txt.fontSize} color={FormatColor(txt.color)}" +
                         $" alignment={txt.alignment} fontStyle={txt.fontStyle} font={(txt.font != null ? txt.font.name : "none")}");
+                    AppendDeclaredCustomFields(sb, txt);
                 }
 
                 // 通过反射读取 TMP 的样式字段：模型无法从缩略截图里判断字号/颜色是否真的生效，
@@ -81,6 +82,18 @@ namespace Indey.UIPrefabBuilder.Skills
             var fontName = font is UnityEngine.Object fontObj && fontObj != null ? fontObj.name : "none";
             sb.AppendLine($"    font={fontName} outlineWidth={Read(c, "outlineWidth")} outlineColor={FormatColorValue(Read(c, "outlineColor"))}" +
                 $" characterSpacing={Read(c, "characterSpacing")} autoSize={Read(c, "enableAutoSizing")}");
+            AppendDeclaredCustomFields(sb, c);
+        }
+
+        private static void AppendDeclaredCustomFields(StringBuilder sb, Component c)
+        {
+            var fields = ComponentHelper.CollectDeclaredSerializedFields(c);
+            if (fields.Count == 0) return;
+
+            sb.Append("    customFields:");
+            for (int i = 0; i < fields.Count; i++)
+                sb.Append(' ').Append(fields[i].Key).Append('=').Append(fields[i].Value);
+            sb.AppendLine();
         }
 
         private static void AppendInputFieldDetails(StringBuilder sb, Component c)

@@ -1127,8 +1127,36 @@ namespace Indey.UIPrefabBuilder.Skills
                 EnableAutoSizing = NullBool(args, "enableAutoSizing"),
                 FontSizeMin = NullFloat(args, "fontSizeMin"),
                 FontSizeMax = NullFloat(args, "fontSizeMax"),
-                EnableWordWrapping = NullBool(args, "enableWordWrapping")
+                EnableWordWrapping = NullBool(args, "enableWordWrapping"),
+                FontRole = args["fontRole"]?.ToString(),
+                StylePreset = args["stylePreset"]?.ToString(),
+                CustomFields = ParseCustomFields(args["customFields"])
             };
+        }
+
+        private static Dictionary<string, string> ParseCustomFields(JToken token)
+        {
+            if (token == null || token.Type == JTokenType.Null) return null;
+
+            JObject obj = token as JObject;
+            if (obj == null && token.Type == JTokenType.String)
+            {
+                var raw = token.ToString();
+                if (string.IsNullOrWhiteSpace(raw)) return null;
+                try { obj = JObject.Parse(raw); }
+                catch { return null; }
+            }
+            if (obj == null || obj.Count == 0) return null;
+
+            var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var prop in obj.Properties())
+            {
+                if (string.IsNullOrWhiteSpace(prop.Name)) continue;
+                dict[prop.Name.Trim()] = prop.Value?.Type == JTokenType.Boolean
+                    ? (prop.Value.Value<bool>() ? "true" : "false")
+                    : (prop.Value?.ToString() ?? "");
+            }
+            return dict.Count > 0 ? dict : null;
         }
 
         private string DoSetTextPropertiesBatch(JObject args)

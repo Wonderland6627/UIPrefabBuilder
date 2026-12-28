@@ -303,15 +303,18 @@ namespace Indey.UIPrefabBuilder.Skills
 
             // ── Text Properties (Batch) ──
             Def("set_text_properties_batch",
-                "Set text properties for multiple elements in one call. ALWAYS use this when styling 2+ Text/TMP elements. Each item accepts every field of set_text_properties: {target (required), text, fontSize, alignment, fontStyle, r/g/b/a, overflow, fontAssetPath, outlineWidth, outlineR/G/B/A, characterSpacing, lineSpacing, enableAutoSizing, fontSizeMin, fontSizeMax, enableWordWrapping}. Items whose target has no Text/TMP component FAIL — read the per-item errors instead of assuming success.",
+                "Set text properties for multiple elements in one call. ALWAYS use this when styling 2+ Text/TMP elements. Each item accepts every field of set_text_properties: {target (required), text, stylePreset, fontRole, customFields, fontSize, alignment, fontStyle, r/g/b/a, overflow, fontAssetPath, outlineWidth, outlineR/G/B/A, characterSpacing, lineSpacing, enableAutoSizing, fontSizeMin, fontSizeMax, enableWordWrapping}. Items whose target has no Text/TMP component FAIL — read the per-item errors instead of assuming success.",
                 Props(P("items", "string", "JSON array string of text property configs", true))),
 
             // ── Text Properties ──
             Def("set_text_properties",
-                "Set text content and styling. Works with Legacy Text and TextMeshPro. FAILS (success=false) when the target has no text component, and reports a `warning` if it had to fall back to the target's only text child — never assume a call succeeded without reading the result. Targeting an InputField (or its Text child) is supported: the content is written to the InputField component, because its own `text` overwrites the label.",
+                "Set text content and styling. Works with Legacy Text, TextMeshPro, and custom text subclasses. FAILS (success=false) when the target has no text component, and reports a `warning` if it had to fall back to the target's only text child — never assume a call succeeded without reading the result. Targeting an InputField (or its Text child) is supported: the content is written to the InputField component, because its own `text` overwrites the label.",
                 Props(
                     P("target", "string", "Name of the target GameObject with Text or TMP component. For a Button/Tab, target its 'Text'/'Label' CHILD, not the root.", true),
                     P("text", "string", "Text content", false),
+                    P("stylePreset", "string", "Name of a Style Preset defined in ProjectConfig Typography. Applies its default fontRole, standard text properties, and customFields; explicit arguments override preset defaults.", false),
+                    P("fontRole", "string", "Role key defined in ProjectConfig Typography Font Mapping (resolved to fontAssetPath when fontAssetPath is omitted).", false),
+                    P("customFields", "string", "Optional JSON object string of custom serialized field name/value pairs on a custom Text subclass (e.g. '{\"FieldA\":\"1\",\"FlagB\":\"true\"}'). Applied via SerializedObject + OnValidate.", false),
                     P("fontSize", "number", "Font size", false),
                     P("alignment", "string", "Text alignment: Left, Center, Right, Justified (TMP only)", false),
                     P("fontStyle", "string", "Font style: Normal, Bold, Italic, BoldAndItalic", false),

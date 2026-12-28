@@ -209,7 +209,7 @@ namespace Indey.UIPrefabBuilder.UI
             using (new EditorGUI.DisabledScope(!_history.CanRedo))
                 if (GUILayout.Button(new GUIContent("Redo", "Ctrl+Y or Ctrl/Cmd+Shift+Z"), EditorStyles.toolbarButton)) MoveHistory(true);
             GUILayout.FlexibleSpace();
-            if (GUILayout.Button(new GUIContent("Open", "Show plan file in folder"), EditorStyles.toolbarButton)) EditorUtility.RevealInFinder(_card.FilePath);
+            if (BuilderStyles.IconTextButton("icon_folder", "Open", "Show plan file in folder", style: BuilderStyles.IconToolbarButtonStyle)) EditorUtility.RevealInFinder(_card.FilePath);
             if (GUILayout.Button("Copy Markdown", EditorStyles.toolbarButton)) EditorGUIUtility.systemCopyBuffer = _draft.summary;
             if (editable)
             {

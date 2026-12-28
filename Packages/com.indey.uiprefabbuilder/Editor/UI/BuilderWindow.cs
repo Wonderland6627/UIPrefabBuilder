@@ -275,15 +275,17 @@ namespace Indey.UIPrefabBuilder.UI
 
             bool running = IsAgentRunning() || _visionSendPending;
             GUI.enabled = !running;
-            if (GUILayout.Button("New Chat", EditorStyles.toolbarButton, GUILayout.Width(65)))
+            if (BuilderStyles.IconTextButton("icon_session", "New Chat", "New Chat", style: BuilderStyles.IconToolbarButtonStyle))
             {
                 NewChat();
                 _endGuiPass = true;
             }
-            if (GUILayout.Button(_showHistory ? "Close History" : "History", EditorStyles.toolbarButton, GUILayout.Width(85)))
-                _showHistory = !_showHistory;
+            var historyLabel = _showHistory ? "Close History" : "History";
+            var historyContent = BuilderStyles.IconTextContent("icon_history", historyLabel, historyLabel);
+            _showHistory = GUILayout.Toggle(_showHistory, historyContent, BuilderStyles.IconToolbarButtonStyle, GUILayout.Height(18f));
             GUI.enabled = true;
-            if (GUILayout.Button("Export", EditorStyles.toolbarButton, GUILayout.Width(50))) ExportChat();
+            if (BuilderStyles.IconTextButton("icon_export", "Export", "Export Chat", style: BuilderStyles.IconToolbarButtonStyle))
+                ExportChat();
 
             EditorGUILayout.EndHorizontal();
             if (_endGuiPass)
@@ -523,8 +525,7 @@ namespace Indey.UIPrefabBuilder.UI
             EditorGUILayout.BeginHorizontal();
             GUILayout.Label("Chat History", BuilderStyles.SectionLabel);
             GUILayout.FlexibleSpace();
-            if (GUILayout.Button(new GUIContent("Open", "打开 Sessions 目录。每个会话独立一个文件夹，内含 session.json、session.log、attachments/ 与 plans/。"),
-                    EditorStyles.miniButton, GUILayout.Width(50)))
+            if (BuilderStyles.IconTextButton("icon_folder", "Open", "打开 Sessions 目录。每个会话独立一个文件夹，内含 session.json、session.log、attachments/ 与 plans/。"))
                 SessionManager.OpenDirectory(SessionManager.SessionDir);
             EditorGUILayout.EndHorizontal();
             GUILayout.Space(4);
@@ -1076,10 +1077,11 @@ namespace Indey.UIPrefabBuilder.UI
                 if (_agent != null) _agent.TaskAssetScope = _taskAssetScope;
             }
             EditorGUI.EndDisabledGroup();
-            GUILayout.Button(new GUIContent("?",
+            var scopeTip = BuilderStyles.IconContent("icon_detail",
                 "Task asset scope: optionally enter this task's module asset directory (e.g. Assets/Art/UI/Shop). " +
-                "Sprites in that directory are prioritized when matching. Leave empty to use the configured asset directories."),
-                EditorStyles.miniButton, GUILayout.Width(18), GUILayout.Height(EditorGUIUtility.singleLineHeight));
+                "Sprites in that directory are prioritized when matching. Leave empty to use the configured asset directories.",
+                "?");
+            GUILayout.Label(scopeTip, BuilderStyles.IconLabelStyle, GUILayout.Width(18f), GUILayout.Height(EditorGUIUtility.singleLineHeight));
         }
 
         private void AddPlanCard(string callId, UIExecutionPlan plan, bool editable)

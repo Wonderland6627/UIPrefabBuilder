@@ -157,7 +157,7 @@ namespace Indey.UIPrefabBuilder.UI
                 RecordApiKeyUndo("Edit API Key");
                 ApiKeyValue = newKey;
             }
-            if (GUILayout.Button(_showKey ? "Hide" : "Show", EditorStyles.miniButton, GUILayout.Width(40)))
+            if (BuilderStyles.IconButton(_showKey ? "icon_hide" : "icon_show", _showKey ? "Hide API Key" : "Show API Key", _showKey ? "Hide" : "Show", fallbackWidth: 40f))
                 _showKey = !_showKey;
             EditorGUILayout.EndHorizontal();
 
@@ -666,7 +666,7 @@ namespace Indey.UIPrefabBuilder.UI
                 }
             }
 
-            if (GUILayout.Button(new GUIContent("Open", "Open index folder"), EditorStyles.miniButton, GUILayout.Width(50)))
+            if (BuilderStyles.IconTextButton("icon_folder", "Open", "Open index folder"))
             {
                 if (!System.IO.Directory.Exists(indexDir))
                     System.IO.Directory.CreateDirectory(indexDir);
@@ -674,7 +674,7 @@ namespace Indey.UIPrefabBuilder.UI
             }
 
             GUI.enabled = indexer.IndexedCount > 0 && !indexer.IsIndexing;
-            if (GUILayout.Button("Clear", EditorStyles.miniButton, GUILayout.Width(50)))
+            if (BuilderStyles.IconButton("icon_clear", "Clear Index", "Clear", fallbackWidth: 50f))
             {
                 if (EditorUtility.DisplayDialog("Clear Index",
                     $"Delete all {indexer.IndexedCount} indexed entries?\n\n" +
@@ -711,9 +711,9 @@ namespace Indey.UIPrefabBuilder.UI
             {
                 GUILayout.FlexibleSpace();
 
-                if (GUILayout.Button(new GUIContent("Open", "Open settings folder"), EditorStyles.toolbarButton, GUILayout.Width(50)))
+                if (BuilderStyles.IconTextButton("icon_folder", "Open", "Open settings folder", style: BuilderStyles.IconToolbarButtonStyle))
                     OpenBuilderSettingsFolder();
-                if (GUILayout.Button("Refresh", EditorStyles.toolbarButton, GUILayout.Width(54)))
+                if (BuilderStyles.IconTextButton("icon_refresh", "Refresh", "Refresh", style: BuilderStyles.IconToolbarButtonStyle))
                     RefreshFromDisk();
             }, 55f);
         }

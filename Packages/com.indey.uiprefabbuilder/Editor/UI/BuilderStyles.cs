@@ -253,6 +253,29 @@ namespace Indey.UIPrefabBuilder.UI
 
         private static readonly Dictionary<string, Texture2D> IconCache = new Dictionary<string, Texture2D>(StringComparer.Ordinal);
         private static readonly Dictionary<string, GUIContent> IconContentCache = new Dictionary<string, GUIContent>(StringComparer.Ordinal);
+        private static GUIStyle _iconLabelStyle;
+        private static GUIStyle _iconMiniButtonStyle;
+        private static GUIStyle _iconToolbarButtonStyle;
+        private static readonly Dictionary<string, Texture2D> IconThumbCache = new Dictionary<string, Texture2D>(StringComparer.Ordinal);
+
+        public static GUIStyle IconLabelStyle => _iconLabelStyle ??= new GUIStyle(GUIStyle.none)
+        {
+            alignment = TextAnchor.MiddleCenter,
+            padding = new RectOffset(1, 1, 1, 1),
+            margin = new RectOffset(2, 2, 2, 0),
+        };
+
+        public static GUIStyle IconMiniButtonStyle => _iconMiniButtonStyle ??= new GUIStyle(EditorStyles.miniButton)
+        {
+            alignment = TextAnchor.MiddleCenter,
+            padding = new RectOffset(2, 2, 1, 1),
+        };
+
+        public static GUIStyle IconToolbarButtonStyle => _iconToolbarButtonStyle ??= new GUIStyle(EditorStyles.toolbarButton)
+        {
+            alignment = TextAnchor.MiddleCenter,
+            padding = new RectOffset(4, 4, 1, 1),
+        };
 
         public static Texture2D LoadIcon(string iconName)
         {
@@ -261,6 +284,36 @@ namespace Indey.UIPrefabBuilder.UI
             var icon = Resources.Load<Texture2D>("Icons/" + iconName);
             IconCache[iconName] = icon;
             return icon;
+        }
+
+        /// <summary>小尺寸缩略图：64px 原图直接放进 GUIContent 会按原始尺寸撑宽按钮。</summary>
+        public static Texture2D LoadIconThumb(string iconName, int targetSize = 16)
+        {
+            if (string.IsNullOrEmpty(iconName)) return null;
+            var original = LoadIcon(iconName);
+            if (original == null) return null;
+            int px = Mathf.Max(1, Mathf.RoundToInt(targetSize * EditorGUIUtility.pixelsPerPoint));
+            if (original.width <= px && original.height <= px) return original;
+            var key = iconName + "@" + px;
+            if (IconThumbCache.TryGetValue(key, out var cached) && cached != null) return cached;
+
+            var rt = RenderTexture.GetTemporary(px, px, 0, RenderTextureFormat.ARGB32);
+            rt.filterMode = FilterMode.Bilinear;
+            Graphics.Blit(original, rt);
+            var prevActive = RenderTexture.active;
+            RenderTexture.active = rt;
+            var thumb = new Texture2D(px, px, TextureFormat.RGBA32, false)
+            {
+                hideFlags = HideFlags.HideAndDontSave,
+                filterMode = FilterMode.Bilinear,
+                wrapMode = TextureWrapMode.Clamp,
+            };
+            thumb.ReadPixels(new Rect(0, 0, px, px), 0, 0);
+            thumb.Apply();
+            RenderTexture.active = prevActive;
+            RenderTexture.ReleaseTemporary(rt);
+            IconThumbCache[key] = thumb;
+            return thumb;
         }
 
         public static GUIContent IconContent(string iconName, string tooltip = null, string fallbackText = null)
@@ -277,14 +330,42 @@ namespace Indey.UIPrefabBuilder.UI
             return content;
         }
 
+        public static GUIContent IconTextContent(string iconName, string text, string tooltip = null)
+        {
+            var label = text ?? "";
+            var key = "IT\u001f" + (iconName ?? "") + "\u001f" + label + "\u001f" + (tooltip ?? "");
+            if (IconContentCache.TryGetValue(key, out var cached) && (cached.image != null || LoadIconThumb(iconName) == null))
+                return cached;
+
+            var icon = LoadIconThumb(iconName);
+            var content = icon != null
+                ? new GUIContent(string.IsNullOrEmpty(label) ? "" : " " + label, icon, tooltip ?? "")
+                : new GUIContent(label, tooltip ?? "");
+            IconContentCache[key] = content;
+            return content;
+        }
+
+        public static bool IconTextButton(string iconName, string text, string tooltip = null,
+            float width = 0f, float height = 18f, GUIStyle style = null)
+        {
+            var content = IconTextContent(iconName, text, tooltip);
+            var buttonStyle = style ?? IconMiniButtonStyle;
+            if (width > 0f)
+                return GUILayout.Button(content, buttonStyle, GUILayout.Width(width), GUILayout.Height(height));
+            return GUILayout.Button(content, buttonStyle, GUILayout.Height(height));
+        }
+
         public static bool IconButton(string iconName, string tooltip = null, string fallbackText = null,
             float width = 24f, float height = 18f, float fallbackWidth = 52f, GUIStyle style = null)
         {
             var content = IconContent(iconName, tooltip, fallbackText);
-            var buttonStyle = style ?? EditorStyles.miniButton;
             if (content.image != null)
-                return GUILayout.Button(content, buttonStyle, GUILayout.Width(width), GUILayout.Height(height));
-            return GUILayout.Button(content, buttonStyle, GUILayout.Width(fallbackWidth), GUILayout.Height(height));
+            {
+                var iconStyle = style ?? IconMiniButtonStyle;
+                return GUILayout.Button(content, iconStyle, GUILayout.Width(width), GUILayout.Height(height));
+            }
+            var fallbackStyle = style ?? EditorStyles.miniButton;
+            return GUILayout.Button(content, fallbackStyle, GUILayout.Width(fallbackWidth), GUILayout.Height(height));
         }
     }
 }

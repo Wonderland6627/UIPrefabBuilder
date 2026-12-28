@@ -165,9 +165,9 @@ namespace Indey.UIPrefabBuilder.UI
             {
                 GUILayout.FlexibleSpace();
 
-                if (GUILayout.Button(new GUIContent("Open", "Open config folder"), EditorStyles.toolbarButton, GUILayout.Width(50)))
+                if (BuilderStyles.IconTextButton("icon_folder", "Open", "Open config folder", style: BuilderStyles.IconToolbarButtonStyle))
                     OpenConfigFile();
-                if (GUILayout.Button("Refresh", EditorStyles.toolbarButton, GUILayout.Width(54)))
+                if (BuilderStyles.IconTextButton("icon_refresh", "Refresh", "Refresh", style: BuilderStyles.IconToolbarButtonStyle))
                     RefreshFromDisk();
             }, 85f);
         }

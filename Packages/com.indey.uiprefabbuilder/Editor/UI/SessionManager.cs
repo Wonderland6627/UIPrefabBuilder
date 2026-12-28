@@ -106,6 +106,8 @@ namespace Indey.UIPrefabBuilder.UI
         public float ToolSeconds = -1f;
         [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
         public bool Injected;
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool Folded;
         public List<SerializedToolCall> ToolCalls;
         public List<SerializedImageRef> ImageRefs;
     }
@@ -207,10 +209,10 @@ namespace Indey.UIPrefabBuilder.UI
 
         public void SaveCurrentSession(MessageHistory history, List<ChatBubble> bubbles)
         {
-            if (history == null || history.Count <= 1) return;
+            if (history == null || history.ArchivedMessages.Count <= 1) return;
             var previous = ReadSession(_currentId, out var previousStem);
             var plans = bubbles?.Where(b => b?.Plan != null).Select(b => b.Plan).ToList() ?? new List<PlanCard>();
-            var messages = history.Messages.Where(m => !m.WorkingMemory).Select(m => ToSerializedMessage(m, plans)).ToList();
+            var messages = history.ArchivedMessages.Where(m => !m.WorkingMemory).Select(m => ToSerializedMessage(m, plans)).ToList();
             var title = ResolveSavedTitle(previous);
             var desired = ResolveUniqueStem(MakeStorageName(title, _currentId), _currentId);
             var session = new ChatSession
@@ -676,6 +678,7 @@ namespace Indey.UIPrefabBuilder.UI
                 ContentSeconds = message.ContentSeconds,
                 ToolSeconds = message.ToolSeconds,
                 Injected = message.Injected,
+                Folded = message.Folded,
                 ImageRefs = CollectImageRefs(message)
             };
             if (message.ToolCalls != null && message.ToolCalls.Count > 0)
@@ -719,6 +722,7 @@ namespace Indey.UIPrefabBuilder.UI
                 ContentSeconds = message.ContentSeconds,
                 ToolSeconds = message.ToolSeconds,
                 Injected = message.Injected,
+                Folded = message.Folded,
                 PinImage = !message.Injected && message.ImageRefs?.Count > 0,
                 Timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
             };
@@ -739,7 +743,8 @@ namespace Indey.UIPrefabBuilder.UI
                 Sha256 = image.Sha256,
                 Detail = image.Detail
             }).ToList();
-            restored.ContentParts = RehydrateImages(message, model);
+            if (!message.Folded)
+                restored.ContentParts = RehydrateImages(message, model);
             return restored;
         }
 

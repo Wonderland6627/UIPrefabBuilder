@@ -74,6 +74,8 @@ namespace Indey.UIPrefabBuilder.Core
         private string _previousVerdictIssues;
         private int _stallRounds;
         private int _planningNudgeCount;
+        private const int MaxPlanningNudges = 1;
+        private bool _buildTxBegun;
         private int _resolvePreviewCalls;
         private int _resolveHardAtStep;
         private bool _resolveSoftNudgeInjected;
@@ -230,7 +232,6 @@ namespace Indey.UIPrefabBuilder.Core
 
             LogMessageAudit("user", _history.AddUser(_pendingMessage));
             BeginPipeline(hasDesignImage: false);
-            if (!_reviewPlan) _txManager.Begin("AI Agent Task");
             TransitionTo(AgentState.Thinking);
         }
 
@@ -327,7 +328,6 @@ namespace Indey.UIPrefabBuilder.Core
                 InjectDirective(meta);
             }
             BeginPipeline(hasDesignImage: true);
-            if (!_reviewPlan) _txManager.Begin("AI Agent Task");
             TransitionTo(AgentState.Thinking);
         }
 
@@ -579,6 +579,7 @@ namespace Indey.UIPrefabBuilder.Core
                     sb.AppendLine("- Then stop calling PlanStructure tools. The system will move you to ResolveAssets.");
                     break;
                 case AgentPhase.ResolveAssets:
+                    sb.AppendLine("- If the user is only greeting, asking who you are or what you can do, asking a conceptual question, or requesting read-only analysis, reply in text and do not call tools. Do not call submit_ui_plan and do not invent an empty plan.");
                     sb.AppendLine("- Match sprites with match_sprite_by_region_batch first, then search_sprites_by_text_batch if needed.");
                     sb.AppendLine("- Call preview_sprites_sheet and LOOK at the contact sheet before choosing a sprite.");
                     sb.AppendLine("- After a few search/preview rounds, call submit_ui_plan once. Every sprite slot needs a path or a missing binding with analysis for manual assignment. Keep human intent in summary, precise execution data in hierarchyNodes and spriteBindings.");
@@ -629,7 +630,7 @@ namespace Indey.UIPrefabBuilder.Core
             if (_state != AgentState.WaitingPlanApproval || PlanWorkingMemory.Current?.locked != false) return;
             if (lockedPlan?.locked != true || lockedPlan.Validate() != null || BlockResume()) return;
             PlanWorkingMemory.Restore(lockedPlan);
-            _txManager.Begin("Build UI Plan");
+            EnsureBuildTransaction();
             InjectDirective("The user clicked Build. Use the approved plan in working memory, including any manual edits, instead of the earlier draft.");
             SetPhase(AgentPhase.Build);
             ConsoleLogger.Log("[Pipeline] User approved plan.");
@@ -703,6 +704,7 @@ namespace Indey.UIPrefabBuilder.Core
             sb.AppendLine("- save_as_prefab creates a new prefab and refuses an existing path. New mode must request_prefab_edit before overwrite.");
             sb.AppendLine("- apply_prefab is Modify-only and only for the confirmed prefab.");
             sb.AppendLine("- If the user only asked for analysis, stay read-only and answer; do not build.");
+            sb.AppendLine("- If the user is greeting, asking about identity/capabilities, asking a conceptual question, or requesting read-only analysis, answer in text. Do not call submit_ui_plan and do not create an empty plan.");
             sb.AppendLine("- Target objects by name, path Canvas/Panel/Title, or instanceId #12345.");
             sb.AppendLine();
         }
@@ -719,6 +721,7 @@ namespace Indey.UIPrefabBuilder.Core
                     sb.AppendLine("- Stay read-only. After measuring, the system moves you to ResolveAssets.");
                     break;
                 case AgentPhase.ResolveAssets:
+                    sb.AppendLine("- If the request is not a UI build or edit, answer in text. Do not search, preview, or submit a plan.");
                     sb.AppendLine("- Match every distinct sprite with match_sprite_by_region_batch. Pass role=bg/header/button/icon/frame/bar.");
                     sb.AppendLine("- A box that contains other measured parts is not a sprite. Match the parts, or a frame-edge box.");
                     sb.AppendLine("- Call preview_sprites_sheet and look at the numbered contact sheet before choosing.");
@@ -878,6 +881,7 @@ namespace Indey.UIPrefabBuilder.Core
             _previousVerdictIssues = null;
             _stallRounds = 0;
             _planningNudgeCount = 0;
+            _buildTxBegun = false;
             _resolvePreviewCalls = 0;
             _resolveHardAtStep = 0;
             _resolveSoftNudgeInjected = false;
@@ -894,13 +898,14 @@ namespace Indey.UIPrefabBuilder.Core
         {
             if (string.IsNullOrWhiteSpace(message)) return false;
             var text = message.ToLowerInvariant();
-            bool asksBuild = text.Contains("实现") || text.Contains("搭建") || text.Contains("还原")
-                || text.Contains("摆布") || text.Contains("build") || text.Contains("create")
-                || text.Contains("implement");
-            if (asksBuild) return false;
+            if (HasExplicitBuildIntent(text)) return false;
             return text.Contains("分析") || text.Contains("什么结构") || text.Contains("analyze")
                 || text.Contains("analysis") || text.Contains("只看") || text.Contains("不要搭建");
         }
+
+        private static bool HasExplicitBuildIntent(string message){if(string.IsNullOrWhiteSpace(message))return false;var text=message.ToLowerInvariant();return text.Contains("实现")||text.Contains("搭建")||text.Contains("还原")||text.Contains("摆布")||text.Contains("创建")||text.Contains("修改")||text.Contains("调整")||text.Contains("做个")||text.Contains("做一个")||text.Contains("build")||text.Contains("create")||text.Contains("implement")||text.Contains("modify");}
+        private bool ShouldForcePlanningContinuation(){if(IsReadOnlyAnalysisRequest(_pendingMessage))return false;if(_planningNudgeCount>=MaxPlanningNudges)return false;if(_phase==AgentPhase.PlanStructure)return true;if(_phase!=AgentPhase.ResolveAssets)return false;if(!string.IsNullOrEmpty(_designImagePath))return true;if(_totalSearchSteps>0)return true;if(DesignImageContext.RequiresMeasurement&&DesignImageContext.MappedRegionCount>0)return true;return HasExplicitBuildIntent(_pendingMessage);}
+        private void EnsureBuildTransaction(){if(_buildTxBegun)return;_txManager.Begin(_reviewPlan?"Build UI Plan":"AI Agent Task");_buildTxBegun=true;}
 
         private static bool IsCameraManipulation(string code)
         {
@@ -1067,6 +1072,8 @@ namespace Indey.UIPrefabBuilder.Core
                 // or produce a proper summary instead of silently ending the task.
                 if (string.IsNullOrWhiteSpace(response.Content) && _emptyResponseNudgeCount < MaxEmptyResponseNudges)
                 {
+                    if (!string.IsNullOrWhiteSpace(response.Thinking))
+                        LogMessageAudit("assistant", _history.AddArchivedAssistant(response.Thinking, response));
                     _emptyResponseNudgeCount++;
                     InjectDirective(
                         "Your last message was EMPTY (no tool calls, no text). This is not a valid way to finish. " +
@@ -1086,17 +1093,19 @@ namespace Indey.UIPrefabBuilder.Core
                 // e.g. "分析此UI设计稿的结构" is a read-only analysis request, and forcing a build in
                 // that case caused the agent to fabricate unwanted scene changes and even overwrite an
                 // existing prefab asset. Trust the model's own judgement about whether the task is done.
-                if (!IsReadOnlyAnalysisRequest(_pendingMessage))
+                if (_phase == AgentPhase.PlanStructure
+                    && !IsReadOnlyAnalysisRequest(_pendingMessage)
+                    && DesignImageContext.MappedRegionCount > 0)
+                {
+                    SetPhase(AgentPhase.ResolveAssets);
+                    InjectDirective("Measurements are recorded. Resolve sprites, preview candidates with preview_sprites_sheet, then call submit_ui_plan. Do not build yet.");
+                    TransitionTo(AgentState.Thinking);
+                    return;
+                }
+                if (ShouldForcePlanningContinuation())
                 {
                     if (_phase == AgentPhase.PlanStructure)
                     {
-                        if (DesignImageContext.MappedRegionCount > 0)
-                        {
-                            SetPhase(AgentPhase.ResolveAssets);
-                            InjectDirective("Measurements are recorded. Resolve sprites, preview candidates with preview_sprites_sheet, then call submit_ui_plan. Do not build yet.");
-                            TransitionTo(AgentState.Thinking);
-                            return;
-                        }
                         _planningNudgeCount++;
                         InjectDirective("Planning is not finished. Measure the mockup with map_design_rect_batch, then resolve sprites. Do not build yet.");
                         TransitionTo(AgentState.Thinking);
@@ -1112,6 +1121,8 @@ namespace Indey.UIPrefabBuilder.Core
                         return;
                     }
                 }
+                else if (_phase == AgentPhase.PlanStructure || _phase == AgentPhase.ResolveAssets)
+                    ConsoleLogger.Log($"[Agent] Direct reply accepted in phase {_phase}; skip planning nudge.");
 
                 ClosePhaseStats();
                 OnComplete?.Invoke(response.Content);
@@ -1937,6 +1948,7 @@ namespace Indey.UIPrefabBuilder.Core
 
             if (advanceToBuild)
             {
+                EnsureBuildTransaction();
                 InjectDirective("Plan locked. " + (PlanWorkingMemory.Current?.BuildCompactSummary() ?? "") + " Enter Build and follow the plan.");
                 SetPhase(AgentPhase.Build);
             }

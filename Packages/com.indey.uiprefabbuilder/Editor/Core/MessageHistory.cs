@@ -71,6 +71,7 @@ namespace Indey.UIPrefabBuilder.Core
         public bool Injected;
         /// <summary>Pinned working-memory block (execution plan / measurements). Trim must keep it.</summary>
         public bool WorkingMemory;
+        public bool Folded;
 
         public bool HasMultimodalContent => ContentParts != null && ContentParts.Count > 0;
 
@@ -87,6 +88,7 @@ namespace Indey.UIPrefabBuilder.Core
     public class MessageHistory
     {
         private readonly List<ChatMessage> _messages = new List<ChatMessage>();
+        private readonly List<ChatMessage> _archive = new List<ChatMessage>();
         private string _taskId;
         private string _stepId;
         private const int MaxMessages = 80;
@@ -96,6 +98,7 @@ namespace Indey.UIPrefabBuilder.Core
         private const int ProtectRecentMessages = 18;
 
         public IReadOnlyList<ChatMessage> Messages => _messages;
+        public IReadOnlyList<ChatMessage> ArchivedMessages => _archive;
         public int Count => _messages.Count;
         public string CurrentTaskId => _taskId;
         public string CurrentStepId => _stepId;
@@ -112,6 +115,7 @@ namespace Indey.UIPrefabBuilder.Core
         public void Clear()
         {
             _messages.Clear();
+            _archive.Clear();
             ResumeBlockedReason = null;
             _taskId = null;
             _stepId = null;
@@ -120,10 +124,15 @@ namespace Indey.UIPrefabBuilder.Core
         public void RestoreMessages(List<ChatMessage> messages)
         {
             _messages.Clear();
+            _archive.Clear();
             if (messages != null)
-                _messages.AddRange(messages);
+            {
+                _archive.AddRange(messages);
+                foreach (var m in messages)
+                    if (m != null && !m.Folded) _messages.Add(m);
+            }
             ResumeBlockedReason = EvaluateResume(_messages);
-            var lastTask = _messages.LastOrDefault(m => !string.IsNullOrEmpty(m.TaskId));
+            var lastTask = _archive.LastOrDefault(m => !string.IsNullOrEmpty(m.TaskId));
             _taskId = lastTask?.TaskId;
         }
 
@@ -185,6 +194,8 @@ namespace Indey.UIPrefabBuilder.Core
             var msg = new ChatMessage(ChatRole.System, prompt) { ArchiveContent = prompt };
             Stamp(msg);
             _messages.Insert(0, msg);
+            if (_archive.Count > 0 && _archive[0].Role == ChatRole.System) _archive[0] = msg;
+            else _archive.Insert(0, msg);
         }
 
         public ChatMessage AddUser(string content, bool injected = false)
@@ -195,6 +206,7 @@ namespace Indey.UIPrefabBuilder.Core
             msg.Injected = injected;
             Stamp(msg);
             _messages.Add(msg);
+            _archive.Add(msg);
             Trim();
             return msg;
         }
@@ -203,7 +215,7 @@ namespace Indey.UIPrefabBuilder.Core
         {
             if (parts == null || parts.Count == 0) return;
             var textContent = parts.FirstOrDefault(p => p.Type == "text")?.Text ?? "";
-            _messages.Add(new ChatMessage
+            var msg = new ChatMessage
             {
                 Role = ChatRole.User,
                 Content = textContent,
@@ -211,9 +223,11 @@ namespace Indey.UIPrefabBuilder.Core
                 PinImage = pinImage,
                 Injected = injected,
                 Timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
-            });
-            Stamp(_messages[_messages.Count - 1]);
-            _messages[_messages.Count - 1].ArchiveContent = textContent;
+            };
+            Stamp(msg);
+            msg.ArchiveContent = textContent;
+            _messages.Add(msg);
+            _archive.Add(msg);
             DegradeOldImages();
             Trim();
         }
@@ -232,9 +246,12 @@ namespace Indey.UIPrefabBuilder.Core
             CopyTrace(msg, response);
             Stamp(msg);
             _messages.Add(msg);
+            _archive.Add(msg);
             Trim();
             return msg;
         }
+
+        public ChatMessage AddArchivedAssistant(string thinking,LLMResponse response=null){if(response==null&&string.IsNullOrWhiteSpace(thinking))return null;var msg=new ChatMessage(ChatRole.Assistant,""){ArchiveContent="",Folded=true};CopyTrace(msg,response);if(!string.IsNullOrWhiteSpace(thinking))msg.Thinking=thinking;Stamp(msg);_archive.Add(msg);return msg;}
 
         public ChatMessage AddAssistantWithToolCalls(LLMResponse response)
         {
@@ -249,6 +266,7 @@ namespace Indey.UIPrefabBuilder.Core
             CopyTrace(msg, response);
             Stamp(msg);
             _messages.Add(msg);
+            _archive.Add(msg);
             Trim();
             return msg;
         }
@@ -268,6 +286,7 @@ namespace Indey.UIPrefabBuilder.Core
             };
             Stamp(msg);
             _messages.Add(msg);
+            _archive.Add(msg);
             CompressIfNeeded();
             Trim();
             return msg;
@@ -275,7 +294,7 @@ namespace Indey.UIPrefabBuilder.Core
 
         public void AddToolResultMultimodal(string toolCallId, string toolName, string textContent, List<ContentPart> parts)
         {
-            _messages.Add(new ChatMessage
+            var msg = new ChatMessage
             {
                 Role = ChatRole.Tool,
                 Content = textContent ?? "",
@@ -284,8 +303,10 @@ namespace Indey.UIPrefabBuilder.Core
                 ToolName = toolName,
                 ArchiveContent = textContent ?? "",
                 Timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
-            });
-            Stamp(_messages[_messages.Count - 1]);
+            };
+            Stamp(msg);
+            _messages.Add(msg);
+            _archive.Add(msg);
             CompressIfNeeded();
             Trim();
         }
@@ -296,6 +317,7 @@ namespace Indey.UIPrefabBuilder.Core
             var msg = new ChatMessage(ChatRole.User, text) { ArchiveContent = text, Injected = true };
             Stamp(msg);
             _messages.Add(msg);
+            _archive.Add(msg);
             Trim();
         }
 
@@ -968,7 +990,10 @@ namespace Indey.UIPrefabBuilder.Core
                 int insertAt = _messages.Count > 0 && _messages[0].Role == ChatRole.System ? 1 : 0;
                 while (insertAt < _messages.Count && (_messages[insertAt].WorkingMemory || _messages[insertAt].PinImage))
                     insertAt++;
+                int archiveAt = insertAt < _messages.Count ? _archive.IndexOf(_messages[insertAt]) : -1;
                 _messages.Insert(insertAt, note);
+                if (archiveAt >= 0) _archive.Insert(archiveAt, note);
+                else _archive.Add(note);
             }
 
             DegradeOldImages();
@@ -1006,6 +1031,7 @@ namespace Indey.UIPrefabBuilder.Core
         private void RemoveMessageGroup(int startIdx)
         {
             var msg = _messages[startIdx];
+            msg.Folded = true;
             _messages.RemoveAt(startIdx);
 
             if (msg.Role != ChatRole.Assistant || msg.ToolCalls == null || msg.ToolCalls.Count == 0)
@@ -1022,6 +1048,7 @@ namespace Indey.UIPrefabBuilder.Core
                    && _messages[startIdx].Role == ChatRole.Tool
                    && toolCallIds.Contains(_messages[startIdx].ToolCallId))
             {
+                _messages[startIdx].Folded = true;
                 _messages.RemoveAt(startIdx);
             }
         }

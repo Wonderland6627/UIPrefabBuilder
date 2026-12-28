@@ -1581,7 +1581,7 @@ namespace Indey.UIPrefabBuilder.UI
                 if (bubble != null)
                     bubble.DurationSeconds = duration;
                 _unstampedThinking = (float)duration;
-                _thinkingStampIndex = _agent?.History?.Count ?? 0;
+                _thinkingStampIndex = _agent?.History?.ArchivedMessages.Count ?? 0;
                 _thinkingEndedAt = EditorApplication.timeSinceStartup;
             }
 
@@ -1630,6 +1630,7 @@ namespace Indey.UIPrefabBuilder.UI
         private void StopTask()
         {
             _ignoreStream = true;
+            var partialThinking = _thinkingStreamBuffer;
             var partial = _streamBuffer;
             CloseOpenActivity();
             _agent?.Cancel();
@@ -1637,21 +1638,30 @@ namespace Indey.UIPrefabBuilder.UI
             FinalizeContentStream();
             _isStreaming = false;
             _isThinking = false;
-            if (!string.IsNullOrWhiteSpace(partial))
+            if (!string.IsNullOrWhiteSpace(partial) || !string.IsNullOrWhiteSpace(partialThinking))
             {
-                var message = _agent?.History?.AddAssistant(partial);
-                if (message != null && message.ContentSeconds < 0)
+                ChatMessage message;
+                if (!string.IsNullOrWhiteSpace(partial))
                 {
-                    for (int i = _bubbles.Count - 1; i >= 0; i--)
-                    {
-                        if (_bubbles[i].Type != BubbleType.AI || _bubbles[i].DurationSeconds < 0) continue;
-                        message.ContentSeconds = (float)_bubbles[i].DurationSeconds;
-                        break;
-                    }
+                    message = _agent?.History?.AddAssistant(partial);
+                    if (message != null && !string.IsNullOrWhiteSpace(partialThinking))
+                        message.Thinking = partialThinking;
                 }
+                else
+                    message = _agent?.History?.AddArchivedAssistant(partialThinking);
+                if (message != null)
+                {
+                    if (!string.IsNullOrWhiteSpace(partialThinking) && message.ThinkingSeconds < 0)
+                        StampLatestBubbleDuration(BubbleType.Thinking, d => message.ThinkingSeconds = d);
+                    if (!string.IsNullOrWhiteSpace(partial) && message.ContentSeconds < 0)
+                        StampLatestBubbleDuration(BubbleType.AI, d => message.ContentSeconds = d);
+                }
+                _unstampedThinking = -1f;
             }
             PersistSession();
         }
+
+        void StampLatestBubbleDuration(BubbleType type,Action<float> apply){for(int i=_bubbles.Count-1;i>=0;i--){if(_bubbles[i].Type!=type||_bubbles[i].DurationSeconds<0)continue;apply((float)_bubbles[i].DurationSeconds);return;}}
 
         private void PersistSession()
         {
@@ -1892,7 +1902,7 @@ namespace Indey.UIPrefabBuilder.UI
         private void FlushUnstampedThinking()
         {
             if (_unstampedThinking < 0 || _agent?.History == null) return;
-            var messages = _agent.History.Messages;
+            var messages = _agent.History.ArchivedMessages;
             for (int i = messages.Count - 1; i >= _thinkingStampIndex && i >= 0; i--)
             {
                 if (messages[i].Role != ChatRole.Assistant) continue;

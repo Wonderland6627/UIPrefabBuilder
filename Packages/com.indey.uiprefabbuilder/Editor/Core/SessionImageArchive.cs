@@ -263,7 +263,7 @@ namespace Indey.UIPrefabBuilder.Core
             if (history == null) return;
             if (string.IsNullOrEmpty(oldStem) || string.Equals(oldStem, newStem, StringComparison.OrdinalIgnoreCase))
                 return;
-            foreach (var message in history.Messages)
+            foreach (var message in history.ArchivedMessages)
             {
                 if (message == null) continue;
                 if (message.ContentParts != null)

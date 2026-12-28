@@ -11,12 +11,13 @@ namespace Indey.UIPrefabBuilder.Core
 {
     /// <summary>
     /// Copies images that are about to be sent to the model into
-    /// Library/UIPrefabBuilder/Attachments/{session}/ so a later turn can still
+    /// {DataRoot}/Sessions/{session}/attachments/ so a later turn can still
     /// read them after the user deletes the original file.
     /// </summary>
     public static class SessionImageArchive
     {
-        public const string FolderName = "Attachments";
+        public const string SessionsFolderName = "Sessions";
+        public const string FolderName = "attachments";
         const string IndexFileName = "index.json";
 
         static readonly object Gate = new object();
@@ -194,9 +195,7 @@ namespace Indey.UIPrefabBuilder.Core
                 if (!Directory.Exists(from)) return;
                 try
                 {
-                    Directory.CreateDirectory(DataRoot() == null
-                        ? Path.GetDirectoryName(to)
-                        : Path.Combine(DataRoot(), FolderName));
+                    Directory.CreateDirectory(Path.GetDirectoryName(to));
                     if (!Directory.Exists(to))
                     {
                         Directory.Move(from, to);
@@ -250,11 +249,11 @@ namespace Indey.UIPrefabBuilder.Core
                 return path;
 
             var normalized = Normalize(path);
-            var oldPrefix = FolderName + "/" + oldStem + "/";
+            var oldPrefix = SessionsFolderName + "/" + oldStem + "/" + FolderName + "/";
             var index = normalized.IndexOf(oldPrefix, StringComparison.OrdinalIgnoreCase);
             if (index < 0) return path;
             return normalized.Substring(0, index)
-                + FolderName + "/" + newStem + "/"
+                + SessionsFolderName + "/" + newStem + "/" + FolderName + "/"
                 + normalized.Substring(index + oldPrefix.Length);
         }
 
@@ -436,7 +435,7 @@ namespace Indey.UIPrefabBuilder.Core
 
         static string RelativePath(string stem, string archiveName)
         {
-            return FolderName + "/" + stem + "/" + archiveName;
+            return SessionsFolderName + "/" + stem + "/" + FolderName + "/" + archiveName;
         }
 
         static string CurrentStem()
@@ -465,7 +464,7 @@ namespace Indey.UIPrefabBuilder.Core
         {
             var root = DataRoot();
             if (string.IsNullOrEmpty(root) || string.IsNullOrEmpty(stem)) return "";
-            return Path.Combine(root, FolderName, stem);
+            return Path.Combine(root, SessionsFolderName, stem, FolderName);
         }
 
         static ArchiveIndex LoadIndex(string stem)

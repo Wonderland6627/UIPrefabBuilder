@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using UnityEngine;
 
@@ -44,13 +45,42 @@ namespace Indey.UIPrefabBuilder.Logging
             if (_initialized) return;
             _initialized = true;
 
-            var projectRoot = Path.GetDirectoryName(Application.dataPath);
-            _baseDirectory = Path.Combine(projectRoot, "Library", "UIPrefabBuilder");
+            var projectRoot = ResolveProjectRoot();
+            _baseDirectory = ResolveProjectDataDirectory(projectRoot);
             Directory.CreateDirectory(Path.Combine(_baseDirectory, "Sessions"));
-            Directory.CreateDirectory(Path.Combine(_baseDirectory, "Logs"));
-            Directory.CreateDirectory(Path.Combine(_baseDirectory, "Attachments"));
+            EnsureProjectPathMarker(projectRoot);
 
             LogVolatile($"Logger initialized. BaseDir: {_baseDirectory}");
+        }
+
+        public static string ResolveProjectDataDirectory(string projectRoot = null)
+        {
+            projectRoot = string.IsNullOrEmpty(projectRoot) ? ResolveProjectRoot() : Path.GetFullPath(projectRoot);
+            var appData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (string.IsNullOrEmpty(appData))
+                appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            var projectKey = BuildProjectKey(projectRoot);
+            return Path.Combine(appData, "UIPrefabBuilder", "Projects", projectKey);
+        }
+
+        public static void EnsureProjectPathMarker(string projectRoot = null)
+        {
+            if (string.IsNullOrEmpty(_baseDirectory)) return;
+            try
+            {
+                projectRoot = string.IsNullOrEmpty(projectRoot) ? ResolveProjectRoot() : Path.GetFullPath(projectRoot);
+                if (string.IsNullOrEmpty(projectRoot)) return;
+                Directory.CreateDirectory(_baseDirectory);
+                var markerPath = Path.Combine(_baseDirectory, "ProjectPath.txt");
+                if (File.Exists(markerPath))
+                {
+                    var existing = File.ReadAllText(markerPath, Encoding.UTF8).Trim();
+                    if (string.Equals(existing, projectRoot, StringComparison.Ordinal))
+                        return;
+                }
+                File.WriteAllText(markerPath, projectRoot + Environment.NewLine, Encoding.UTF8);
+            }
+            catch { }
         }
 
         public static void SetSession(string sessionId, string storageName = null)
@@ -58,9 +88,11 @@ namespace Indey.UIPrefabBuilder.Logging
             if (string.IsNullOrEmpty(sessionId)) return;
             if (string.IsNullOrEmpty(_baseDirectory))
                 Initialize();
+            else
+                EnsureProjectPathMarker();
 
             var stem = string.IsNullOrEmpty(storageName) ? sessionId : storageName;
-            var newPath = Path.Combine(_baseDirectory, "Logs", stem + ".log");
+            var newPath = Path.Combine(_baseDirectory, "Sessions", stem, "session.log");
             bool same = string.Equals(_currentSessionId, sessionId, StringComparison.Ordinal)
                 && string.Equals(_logFilePath, newPath, StringComparison.OrdinalIgnoreCase);
             _currentSessionId = sessionId;
@@ -72,14 +104,14 @@ namespace Indey.UIPrefabBuilder.Logging
         }
 
         /// <summary>
-        /// Point later file writes at Logs/{storageName}.log without creating the file.
+        /// Point later file writes at Sessions/{storageName}/session.log without creating the file.
         /// </summary>
         public static void RetargetLog(string storageName)
         {
             if (string.IsNullOrEmpty(storageName) || string.IsNullOrEmpty(_baseDirectory)) return;
-            var logsDir = Path.Combine(_baseDirectory, "Logs");
-            Directory.CreateDirectory(logsDir);
-            _logFilePath = Path.Combine(logsDir, storageName + ".log");
+            var sessionDir = Path.Combine(_baseDirectory, "Sessions", storageName);
+            Directory.CreateDirectory(sessionDir);
+            _logFilePath = Path.Combine(sessionDir, "session.log");
             _sessionStem = storageName;
         }
 
@@ -134,10 +166,14 @@ namespace Indey.UIPrefabBuilder.Logging
 
         public static void OpenLogDirectory()
         {
-            var dir = Path.Combine(_baseDirectory ?? "", "Logs");
+            var dir = !string.IsNullOrEmpty(_sessionStem)
+                ? Path.Combine(_baseDirectory ?? "", "Sessions", _sessionStem)
+                : Path.Combine(_baseDirectory ?? "", "Sessions");
             if (!Directory.Exists(dir))
             {
-                dir = _baseDirectory;
+                dir = Path.Combine(_baseDirectory ?? "", "Sessions");
+                if (!Directory.Exists(dir))
+                    dir = _baseDirectory;
                 if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
             }
 #if UNITY_EDITOR_WIN
@@ -147,6 +183,52 @@ namespace Indey.UIPrefabBuilder.Logging
 #else
             System.Diagnostics.Process.Start("xdg-open", dir);
 #endif
+        }
+
+        private static string ResolveProjectRoot()
+        {
+            var dir = Path.GetDirectoryName(Application.dataPath);
+            return string.IsNullOrEmpty(dir) ? "" : Path.GetFullPath(dir);
+        }
+
+        private static string BuildProjectKey(string projectRoot)
+        {
+            var rawPackage = Application.identifier;
+            if (string.IsNullOrWhiteSpace(rawPackage))
+                rawPackage = Path.GetFileName(projectRoot?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) ?? "");
+            var safePackage = SanitizeSegment(rawPackage);
+            if (string.IsNullOrEmpty(safePackage)) safePackage = "unity_project";
+            var normalizedPath = (projectRoot ?? "").Replace('\\', '/').TrimEnd('/').ToLowerInvariant();
+            var hash = ComputeShortHash(normalizedPath);
+            return safePackage + "_" + hash;
+        }
+
+        private static string SanitizeSegment(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return "";
+            var invalid = Path.GetInvalidFileNameChars();
+            var sb = new StringBuilder(value.Length);
+            foreach (var c in value.Trim())
+            {
+                if (char.IsWhiteSpace(c) || c == '/' || c == '\\' || Array.IndexOf(invalid, c) >= 0)
+                    sb.Append('_');
+                else
+                    sb.Append(c);
+            }
+            var result = sb.ToString().Trim('_', '.');
+            return result.Length > 64 ? result.Substring(0, 64).Trim('_', '.') : result;
+        }
+
+        private static string ComputeShortHash(string input)
+        {
+            using (var sha = SHA256.Create())
+            {
+                var bytes = sha.ComputeHash(Encoding.UTF8.GetBytes(input ?? ""));
+                var sb = new StringBuilder(8);
+                for (int i = 0; i < 4; i++)
+                    sb.Append(bytes[i].ToString("x2"));
+                return sb.ToString();
+            }
         }
 
         private static void AddEntry(LogLevel level, string message, bool persist = true)

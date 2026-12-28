@@ -523,7 +523,7 @@ namespace Indey.UIPrefabBuilder.UI
             EditorGUILayout.BeginHorizontal();
             GUILayout.Label("Chat History", BuilderStyles.SectionLabel);
             GUILayout.FlexibleSpace();
-            if (GUILayout.Button(new GUIContent("Open", "打开 Sessions 目录。日志在旁边的 Logs 目录，附件在 Attachments 目录，文件名与会话相同。"),
+            if (GUILayout.Button(new GUIContent("Open", "打开 Sessions 目录。每个会话独立一个文件夹，内含 session.json、session.log、attachments/ 与 plans/。"),
                     EditorStyles.miniButton, GUILayout.Width(50)))
                 SessionManager.OpenDirectory(SessionManager.SessionDir);
             EditorGUILayout.EndHorizontal();

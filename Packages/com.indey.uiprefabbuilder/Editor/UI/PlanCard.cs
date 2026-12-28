@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using Indey.UIPrefabBuilder.Core;
+using Indey.UIPrefabBuilder.Logging;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -10,6 +11,7 @@ namespace Indey.UIPrefabBuilder.UI
     public sealed class PlanCard
     {
         public string FileName;
+        public string SessionStem;
         public string TaskId;
         public string CallId;
         public string Title;
@@ -34,7 +36,10 @@ namespace Indey.UIPrefabBuilder.UI
                 if (string.IsNullOrEmpty(FileName) || FileName != Path.GetFileName(FileName)
                     || !FileName.EndsWith(".plan.md", StringComparison.Ordinal))
                     throw new InvalidDataException("Invalid plan file name.");
-                return Path.Combine(SessionManager.DataDirectory, "Plans", FileName);
+                var stem = !string.IsNullOrEmpty(SessionStem) ? SessionStem : ConsoleLogger.SessionStem;
+                if (string.IsNullOrEmpty(stem))
+                    throw new InvalidDataException("Missing session stem for plan file.");
+                return Path.Combine(SessionManager.GetSessionPlansDir(stem), FileName);
             }
         }
 
@@ -47,6 +52,7 @@ namespace Indey.UIPrefabBuilder.UI
             var card = new PlanCard
             {
                 FileName = SessionManager.MakeStorageName(ExtractTitle(plan.summary), Guid.NewGuid().ToString("N")) + ".plan.md",
+                SessionStem = ConsoleLogger.SessionStem,
                 TaskId = taskId,
                 CallId = callId,
                 Status = plan.locked ? Started : editable ? Draft : Archived,

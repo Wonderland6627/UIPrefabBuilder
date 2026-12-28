@@ -148,27 +148,34 @@ namespace Indey.UIPrefabBuilder.UI
         private List<ChatSession> _sessionListCache;
         private bool _sessionListDirty = true;
 
-        public static string SessionDir
-        {
-            get
-            {
-                var baseDir = ConsoleLogger.BaseDirectory;
-                if (string.IsNullOrEmpty(baseDir))
-                    baseDir = Path.Combine(Path.GetDirectoryName(Application.dataPath), "Library", "UIPrefabBuilder");
-                return Path.Combine(baseDir, "Sessions");
-            }
-        }
+        public static string SessionDir => Path.Combine(DataDirectory, "Sessions");
 
         public static string DataDirectory
         {
             get
             {
-                var baseDir = ConsoleLogger.BaseDirectory;
-                if (string.IsNullOrEmpty(baseDir))
-                    baseDir = Path.Combine(Path.GetDirectoryName(Application.dataPath), "Library", "UIPrefabBuilder");
-                return baseDir;
+                if (string.IsNullOrEmpty(ConsoleLogger.BaseDirectory))
+                    ConsoleLogger.Initialize();
+                return !string.IsNullOrEmpty(ConsoleLogger.BaseDirectory)
+                    ? ConsoleLogger.BaseDirectory
+                    : ConsoleLogger.ResolveProjectDataDirectory();
             }
         }
+
+        public static string GetSessionFolder(string stem) =>
+            string.IsNullOrEmpty(stem) ? null : Path.Combine(SessionDir, stem);
+
+        public static string GetSessionJsonPath(string stem) =>
+            string.IsNullOrEmpty(stem) ? null : Path.Combine(SessionDir, stem, "session.json");
+
+        public static string GetSessionLogPath(string stem) =>
+            string.IsNullOrEmpty(stem) ? null : Path.Combine(SessionDir, stem, "session.log");
+
+        public static string GetSessionAttachmentsDir(string stem) =>
+            string.IsNullOrEmpty(stem) ? null : Path.Combine(SessionDir, stem, "attachments");
+
+        public static string GetSessionPlansDir(string stem) =>
+            string.IsNullOrEmpty(stem) ? null : Path.Combine(SessionDir, stem, "plans");
 
         public const string PlaceholderTitle = "新会话";
 
@@ -282,6 +289,11 @@ namespace Indey.UIPrefabBuilder.UI
                     }
                 }
                 var plans = session.Plans ?? new List<PlanCard>();
+                foreach (var p in plans)
+                {
+                    if (p != null && string.IsNullOrEmpty(p.SessionStem))
+                        p.SessionStem = session.StorageName;
+                }
                 if (plans.Count == 0 && !string.IsNullOrWhiteSpace(session.ExecutionPlanJson))
                 {
                     var legacy = UIExecutionPlan.FromJson(session.ExecutionPlanJson);
@@ -355,8 +367,10 @@ namespace Indey.UIPrefabBuilder.UI
                 _sessionListDirty = false;
                 return _sessionListCache;
             }
-            foreach (var f in Directory.GetFiles(SessionDir, "*.json"))
+            foreach (var dir in Directory.GetDirectories(SessionDir))
             {
+                var f = Path.Combine(dir, "session.json");
+                if (!File.Exists(f)) continue;
                 try
                 {
                     var s = JsonConvert.DeserializeObject<ChatSession>(File.ReadAllText(f));
@@ -364,7 +378,7 @@ namespace Indey.UIPrefabBuilder.UI
                 }
                 catch (Exception e)
                 {
-                    var msg = $"[UIPrefabBuilder] Failed to parse session '{Path.GetFileName(f)}': {e.Message}";
+                    var msg = $"[UIPrefabBuilder] Failed to parse session '{Path.GetFileName(dir)}': {e.Message}";
                     ConsoleLogger.Warning(msg);
                     Debug.LogWarning(msg);
                 }
@@ -381,7 +395,7 @@ namespace Indey.UIPrefabBuilder.UI
             string stem = null;
             if (!string.IsNullOrEmpty(path) && File.Exists(path))
             {
-                stem = Path.GetFileNameWithoutExtension(path);
+                stem = Path.GetFileName(Path.GetDirectoryName(path));
                 try
                 {
                     var session = JsonConvert.DeserializeObject<ChatSession>(File.ReadAllText(path));
@@ -389,13 +403,10 @@ namespace Indey.UIPrefabBuilder.UI
                         stem = session.StorageName;
                 }
                 catch { }
-                File.Delete(path);
             }
-            DeleteFileIfExists(LogPath(stem));
-            DeleteFileIfExists(LogPath(id));
-            SessionImageArchive.Delete(stem);
+            DeleteDirectoryIfExists(GetSessionFolder(stem));
             if (!string.Equals(stem, id, StringComparison.OrdinalIgnoreCase))
-                SessionImageArchive.Delete(id);
+                DeleteDirectoryIfExists(GetSessionFolder(id));
             if (id == _currentId)
                 ConsoleLogger.RetargetLog(id);
         }
@@ -995,28 +1006,24 @@ namespace Indey.UIPrefabBuilder.UI
         private void EnsureReadableNames()
         {
             if (!Directory.Exists(SessionDir)) return;
-            foreach (var file in Directory.GetFiles(SessionDir, "*.json"))
+            foreach (var dir in Directory.GetDirectories(SessionDir))
             {
+                var file = Path.Combine(dir, "session.json");
+                if (!File.Exists(file)) continue;
                 ChatSession session;
                 try { session = JsonConvert.DeserializeObject<ChatSession>(File.ReadAllText(file)); }
                 catch { continue; }
                 if (session == null || string.IsNullOrEmpty(session.SessionId)) continue;
 
-                var fileStem = Path.GetFileNameWithoutExtension(file);
+                var folderStem = Path.GetFileName(dir);
                 var desired = ResolveUniqueStem(MakeStorageName(session.Title, session.SessionId), session.SessionId);
                 if (string.Equals(session.StorageName, desired, StringComparison.Ordinal)
-                    && string.Equals(fileStem, desired, StringComparison.OrdinalIgnoreCase))
-                {
-                    var legacyLog = FindLogStem(null, null, session.SessionId);
-                    if (!string.IsNullOrEmpty(legacyLog)
-                        && !string.Equals(legacyLog, desired, StringComparison.OrdinalIgnoreCase))
-                        MoveLog(legacyLog, desired);
+                    && string.Equals(folderStem, desired, StringComparison.OrdinalIgnoreCase))
                     continue;
-                }
-                try { WriteSession(session, fileStem); }
+                try { WriteSession(session, folderStem); }
                 catch (Exception e)
                 {
-                    var msg = $"[UIPrefabBuilder] Failed to rename session '{Path.GetFileName(file)}': {e.Message}";
+                    var msg = $"[UIPrefabBuilder] Failed to rename session '{folderStem}': {e.Message}";
                     ConsoleLogger.Warning(msg);
                     Debug.LogWarning(msg);
                 }
@@ -1029,38 +1036,36 @@ namespace Indey.UIPrefabBuilder.UI
             if (session == null || string.IsNullOrEmpty(session.SessionId)) return;
             Directory.CreateDirectory(SessionDir);
             var desired = ResolveUniqueStem(MakeStorageName(session.Title, session.SessionId), session.SessionId);
-            var previousLogStem = FindLogStem(session.StorageName, previousFileStem, session.SessionId);
-            var previousAttachmentStem = session.StorageName;
+            var previousStorageStem = session.StorageName;
             session.StorageName = desired;
-            // Only this session's own folder names. The logger stem can still be the
-            // previously open chat when a new session is created, and moving that
-            // folder would merge two chats into one attachment directory.
-            SessionImageArchive.Move(previousAttachmentStem, desired);
-            SessionImageArchive.Move(previousFileStem, desired);
-            SessionImageArchive.Move(session.SessionId, desired);
-            RewriteImageRefs(session, previousAttachmentStem, desired);
+
+            // Move the whole session folder (session.json, session.log, attachments/, plans/) at once.
+            MoveSessionDirectory(previousStorageStem, desired);
+            MoveSessionDirectory(previousFileStem, desired);
+            MoveSessionDirectory(session.SessionId, desired);
+
+            RewriteImageRefs(session, previousStorageStem, desired);
             RewriteImageRefs(session, previousFileStem, desired);
             RewriteImageRefs(session, session.SessionId, desired);
-            var path = Path.Combine(SessionDir, desired + ".json");
-            File.WriteAllText(path, JsonConvert.SerializeObject(session, Formatting.Indented));
-            if (!string.IsNullOrEmpty(previousFileStem)
-                && !string.Equals(previousFileStem, desired, StringComparison.OrdinalIgnoreCase))
+            if (session.Plans != null)
             {
-                var oldPath = Path.Combine(SessionDir, previousFileStem + ".json");
-                if (File.Exists(oldPath)
-                    && !string.Equals(Path.GetFullPath(oldPath), Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase))
-                    File.Delete(oldPath);
+                foreach (var plan in session.Plans)
+                {
+                    if (plan != null) plan.SessionStem = desired;
+                }
             }
-            if (!string.IsNullOrEmpty(previousLogStem)
-                && !string.Equals(previousLogStem, desired, StringComparison.OrdinalIgnoreCase))
-                MoveLog(previousLogStem, desired);
+
+            var folder = GetSessionFolder(desired);
+            Directory.CreateDirectory(folder);
+            var path = GetSessionJsonPath(desired);
+            File.WriteAllText(path, JsonConvert.SerializeObject(session, Formatting.Indented));
             if (session.SessionId == _currentId)
                 ConsoleLogger.RetargetLog(desired);
         }
 
         private string ResolveUniqueStem(string desired, string sessionId)
         {
-            var path = Path.Combine(SessionDir, desired + ".json");
+            var path = GetSessionJsonPath(desired);
             if (!File.Exists(path)) return desired;
             var existing = ReadFile(path);
             if (existing != null && existing.SessionId == sessionId) return desired;
@@ -1106,7 +1111,7 @@ namespace Indey.UIPrefabBuilder.UI
             fileStem = null;
             var path = FindSessionPath(sessionId);
             if (string.IsNullOrEmpty(path)) return null;
-            fileStem = Path.GetFileNameWithoutExtension(path);
+            fileStem = Path.GetFileName(Path.GetDirectoryName(path));
             return ReadFile(path);
         }
 
@@ -1119,34 +1124,16 @@ namespace Indey.UIPrefabBuilder.UI
         private string FindSessionPath(string sessionId)
         {
             if (string.IsNullOrEmpty(sessionId) || !Directory.Exists(SessionDir)) return null;
-            var direct = Path.Combine(SessionDir, sessionId + ".json");
+            var direct = GetSessionJsonPath(sessionId);
             if (File.Exists(direct)) return direct;
-            foreach (var file in Directory.GetFiles(SessionDir, "*.json"))
+            foreach (var dir in Directory.GetDirectories(SessionDir))
             {
+                var file = Path.Combine(dir, "session.json");
+                if (!File.Exists(file)) continue;
                 var session = ReadFile(file);
                 if (session != null && session.SessionId == sessionId) return file;
             }
             return null;
-        }
-
-        private static string FindLogStem(string storageName, string fileStem, string sessionId)
-        {
-            if (LogFileExists(storageName)) return storageName;
-            if (LogFileExists(fileStem)) return fileStem;
-            if (LogFileExists(sessionId)) return sessionId;
-            return null;
-        }
-
-        private static bool LogFileExists(string stem)
-        {
-            var path = LogPath(stem);
-            return !string.IsNullOrEmpty(path) && File.Exists(path);
-        }
-
-        private static string LogPath(string stem)
-        {
-            if (string.IsNullOrEmpty(stem)) return null;
-            return Path.Combine(DataDirectory, "Logs", stem + ".log");
         }
 
         static void RewriteImageRefs(ChatSession session, string oldStem, string newStem)
@@ -1165,35 +1152,67 @@ namespace Indey.UIPrefabBuilder.UI
             }
         }
 
-        private static void MoveLog(string oldStem, string newStem)
+        private static void MoveSessionDirectory(string oldStem, string newStem)
         {
+            if (string.IsNullOrEmpty(oldStem) || string.IsNullOrEmpty(newStem)) return;
+            if (string.Equals(oldStem, newStem, StringComparison.OrdinalIgnoreCase)) return;
             try
             {
-                var oldPath = LogPath(oldStem);
-                var newPath = LogPath(newStem);
-                if (string.IsNullOrEmpty(oldPath) || string.IsNullOrEmpty(newPath) || !File.Exists(oldPath)) return;
-                if (string.Equals(Path.GetFullPath(oldPath), Path.GetFullPath(newPath), StringComparison.OrdinalIgnoreCase)) return;
-                Directory.CreateDirectory(Path.GetDirectoryName(newPath));
-                if (File.Exists(newPath))
+                var oldDir = GetSessionFolder(oldStem);
+                var newDir = GetSessionFolder(newStem);
+                if (string.IsNullOrEmpty(oldDir) || string.IsNullOrEmpty(newDir) || !Directory.Exists(oldDir)) return;
+                if (string.Equals(Path.GetFullPath(oldDir), Path.GetFullPath(newDir), StringComparison.OrdinalIgnoreCase)) return;
+                if (!Directory.Exists(newDir))
                 {
-                    File.AppendAllText(newPath, File.ReadAllText(oldPath));
-                    File.Delete(oldPath);
+                    Directory.Move(oldDir, newDir);
                     return;
                 }
-                File.Move(oldPath, newPath);
+
+                // Target directory already exists: merge logs, attachments, plans, then clean up oldDir.
+                var oldLog = GetSessionLogPath(oldStem);
+                var newLog = GetSessionLogPath(newStem);
+                if (File.Exists(oldLog))
+                {
+                    if (File.Exists(newLog))
+                    {
+                        File.AppendAllText(newLog, File.ReadAllText(oldLog));
+                        File.Delete(oldLog);
+                    }
+                    else
+                    {
+                        File.Move(oldLog, newLog);
+                    }
+                }
+                SessionImageArchive.Move(oldStem, newStem);
+                var oldPlans = GetSessionPlansDir(oldStem);
+                if (Directory.Exists(oldPlans))
+                {
+                    var newPlans = GetSessionPlansDir(newStem);
+                    Directory.CreateDirectory(newPlans);
+                    foreach (var file in Directory.GetFiles(oldPlans))
+                    {
+                        var dest = Path.Combine(newPlans, Path.GetFileName(file));
+                        if (!File.Exists(dest)) File.Move(file, dest);
+                    }
+                }
+                DeleteDirectoryIfExists(oldDir);
             }
             catch (Exception e)
             {
-                var msg = $"[UIPrefabBuilder] Failed to rename log '{oldStem}' -> '{newStem}': {e.Message}";
+                var msg = $"[UIPrefabBuilder] Failed to rename session folder '{oldStem}' -> '{newStem}': {e.Message}";
                 ConsoleLogger.Warning(msg);
                 Debug.LogWarning(msg);
             }
         }
 
-        private static void DeleteFileIfExists(string path)
+        private static void DeleteDirectoryIfExists(string path)
         {
-            if (!string.IsNullOrEmpty(path) && File.Exists(path))
-                File.Delete(path);
+            if (string.IsNullOrEmpty(path) || !Directory.Exists(path)) return;
+            try { Directory.Delete(path, true); }
+            catch (Exception e)
+            {
+                ConsoleLogger.Warning($"[UIPrefabBuilder] Failed to delete directory '{path}': {e.Message}");
+            }
         }
 
         private static string CollapseWhitespace(string text)

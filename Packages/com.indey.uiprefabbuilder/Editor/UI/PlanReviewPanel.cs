@@ -23,7 +23,7 @@ namespace Indey.UIPrefabBuilder.UI
         private int _tab;
         private string _error;
         private bool _pickerOpen;
-        private GUIStyle _prose, _editor;
+        private GUIStyle _prose, _editor, _locateButtonStyle;
         private List<MarkdownBlock> _markdown;
         private readonly PlanEditHistory _history = new PlanEditHistory();
         private double _lastTypingTime;
@@ -205,16 +205,16 @@ namespace Indey.UIPrefabBuilder.UI
             EditorGUILayout.BeginHorizontal(EditorStyles.toolbar);
             GUILayout.Label(editable ? "Draft" : "Read only", EditorStyles.boldLabel);
             using (new EditorGUI.DisabledScope(!_history.CanUndo))
-                if (GUILayout.Button(new GUIContent("Undo", "Ctrl/Cmd+Z"), EditorStyles.toolbarButton)) MoveHistory(false);
+                if (BuilderStyles.IconTextButton("icon_undo", "Undo", "Ctrl/Cmd+Z", style: BuilderStyles.IconToolbarButtonStyle)) MoveHistory(false);
             using (new EditorGUI.DisabledScope(!_history.CanRedo))
-                if (GUILayout.Button(new GUIContent("Redo", "Ctrl+Y or Ctrl/Cmd+Shift+Z"), EditorStyles.toolbarButton)) MoveHistory(true);
+                if (BuilderStyles.IconTextButton("icon_redo", "Redo", "Ctrl+Y or Ctrl/Cmd+Shift+Z", style: BuilderStyles.IconToolbarButtonStyle)) MoveHistory(true);
             GUILayout.FlexibleSpace();
             if (BuilderStyles.IconTextButton("icon_folder", "Open", "Show plan file in folder", style: BuilderStyles.IconToolbarButtonStyle)) EditorUtility.RevealInFinder(_card.FilePath);
-            if (GUILayout.Button("Copy Markdown", EditorStyles.toolbarButton)) EditorGUIUtility.systemCopyBuffer = _draft.summary;
+            if (BuilderStyles.IconTextButton("icon_copy", "Copy Markdown", "Copy plan markdown to clipboard", style: BuilderStyles.IconToolbarButtonStyle)) EditorGUIUtility.systemCopyBuffer = _draft.summary;
             if (editable)
             {
                 using (new EditorGUI.DisabledScope(!hasUnsavedChanges))
-                    if (GUILayout.Button("Save", EditorStyles.toolbarButton)) TrySave();
+                    if (BuilderStyles.IconTextButton("icon_save", "Save", "Save plan (Ctrl/Cmd+S)", style: BuilderStyles.IconToolbarButtonStyle)) TrySave();
                 var ev = Event.current;
                 if (ev.type == EventType.KeyDown && ev.keyCode == KeyCode.S && (ev.control || ev.command))
                 {
@@ -345,7 +345,16 @@ namespace Indey.UIPrefabBuilder.UI
                 bool nextExpanded = EditorGUILayout.Foldout(expanded, label, true);
                 _fold[key] = nextExpanded;
                 if (!expanded && nextExpanded) HighlightNode(node);
-                if (BuilderStyles.IconButton("icon_locate", "Highlight in Preview", "Locate", fallbackWidth: 48f))
+                _locateButtonStyle ??= new GUIStyle(EditorStyles.miniButton)
+                {
+                    alignment = TextAnchor.MiddleCenter,
+                    padding = new RectOffset(4, 4, 3, 3),
+                };
+                var prevContentColor = GUI.contentColor;
+                GUI.contentColor = new Color(0.68f, 0.68f, 0.68f, 1f);
+                bool locateClicked = BuilderStyles.IconButton("icon_locate", "Highlight in Preview", "Locate", width: 22f, fallbackWidth: 48f, style: _locateButtonStyle);
+                GUI.contentColor = prevContentColor;
+                if (locateClicked)
                     HighlightNode(node);
                 if (isImage)
                 {

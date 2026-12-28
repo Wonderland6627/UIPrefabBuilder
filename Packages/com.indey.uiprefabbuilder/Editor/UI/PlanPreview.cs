@@ -368,27 +368,55 @@ namespace Indey.UIPrefabBuilder.UI
             };
         }
 
+        private static readonly Regex RichColorTag = new Regex(
+            @"</?color(?:=[^>]*)?>",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        private static readonly Regex RichSizeTag = new Regex(
+            @"<size=(\d+(?:\.\d+)?)>",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        private static string ScaleRichTextSizes(string text, float scale)
+        {
+            if (string.IsNullOrEmpty(text) || text.IndexOf("<size=", StringComparison.OrdinalIgnoreCase) < 0)
+                return text;
+            return RichSizeTag.Replace(text, m =>
+            {
+                if (!float.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var sz))
+                    return m.Value;
+                int scaled = Mathf.Clamp(Mathf.RoundToInt(sz * scale), 5, 160);
+                return $"<size={scaled}>";
+            });
+        }
+
         private static void DrawTextVisual(Rect rect, string text, ResolvedTextVisual visual, float scale, GUIStyle label)
         {
             var prevFont = label.font;
             var prevStyle = label.fontStyle;
             var prevAlign = label.alignment;
             var prevColor = label.normal.textColor;
+            var prevRichText = label.richText;
 
             try
             {
                 int scaledSize = Mathf.Clamp(Mathf.RoundToInt(visual.FontSize * scale), 5, 160);
+                var bodyText = ScaleRichTextSizes(text, scale);
+                var effectText = (visual.Shadow || visual.OutlineWidth > 0f)
+                    ? RichColorTag.Replace(bodyText, "")
+                    : bodyText;
+
                 label.font = LoadPreviewFont(visual.FontAssetPath);
                 label.fontSize = scaledSize;
                 label.fontStyle = visual.FontStyle;
                 label.alignment = visual.Alignment;
+                label.richText = true;
 
                 if (visual.Shadow)
                 {
                     float dx = Mathf.Max(1f, Mathf.Round(1.5f * scale));
                     float dy = Mathf.Max(1f, Mathf.Round(2f * scale));
                     label.normal.textColor = visual.ShadowColor;
-                    GUI.Label(new Rect(rect.x + dx, rect.y + dy, rect.width, rect.height), text, label);
+                    GUI.Label(new Rect(rect.x + dx, rect.y + dy, rect.width, rect.height), effectText, label);
                 }
 
                 if (visual.OutlineWidth > 0f)
@@ -398,12 +426,12 @@ namespace Indey.UIPrefabBuilder.UI
                     for (int i = 0; i < OutlineDirs.Length; i++)
                     {
                         var dir = OutlineDirs[i];
-                        GUI.Label(new Rect(rect.x + dir.x * radius, rect.y + dir.y * radius, rect.width, rect.height), text, label);
+                        GUI.Label(new Rect(rect.x + dir.x * radius, rect.y + dir.y * radius, rect.width, rect.height), effectText, label);
                     }
                 }
 
                 label.normal.textColor = visual.Color;
-                GUI.Label(rect, text, label);
+                GUI.Label(rect, bodyText, label);
             }
             finally
             {
@@ -411,6 +439,7 @@ namespace Indey.UIPrefabBuilder.UI
                 label.fontStyle = prevStyle;
                 label.alignment = prevAlign;
                 label.normal.textColor = prevColor;
+                label.richText = prevRichText;
             }
         }
 

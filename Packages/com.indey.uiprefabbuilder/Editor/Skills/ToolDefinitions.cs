@@ -644,11 +644,13 @@ namespace Indey.UIPrefabBuilder.Skills
 
             // ── Screenshot & Visual Analysis ──
             Def("take_screenshot",
-                "Capture a screenshot of the built UI and save it to Assets/Screenshots/. Uses a temporary ScreenSpaceCamera render so Overlay canvases are included. Only writes the file when the capture is non-uniform (validCapture=true). On failure, no usable file is produced — do NOT analyze a previous gray image at the same path; retake until success.",
+                "Capture a screenshot of the built UI and save it to Assets/Screenshots/. Uses a temporary ScreenSpaceCamera render so Overlay canvases are included. Only writes the file when the capture is non-uniform (validCapture=true). Set analyze=true to immediately deliver the screenshot (and design mockup) for visual verification in the same turn, skipping a separate analyze_screenshot call. On failure, no usable file is produced — do NOT analyze a previous gray image at the same path; retake until success.",
                 Props(
                     P("filename", "string", "Filename without extension", false, "screenshot"),
                     P("width", "integer", "Screenshot width in pixels (default: scaled design width)", false),
-                    P("height", "integer", "Screenshot height in pixels (default: scaled design height)", false)
+                    P("height", "integer", "Screenshot height in pixels (default: scaled design height)", false),
+                    P("analyze", "boolean", "If true, immediately attach the screenshot (and design mockup) for visual comparison so you can call report_visual_verdict next without calling analyze_screenshot", false),
+                    P("referenceImagePath", "string", "Optional asset path to the design mockup when analyze=true (auto-injected when omitted)", false)
                 )),
 
             Def("analyze_screenshot",

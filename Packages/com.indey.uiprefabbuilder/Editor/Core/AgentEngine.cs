@@ -587,15 +587,16 @@ namespace Indey.UIPrefabBuilder.Core
                 case AgentPhase.Build:
                     sb.AppendLine("- Build exactly the locked UIExecutionPlan. Do not invent a different hierarchy.");
                     sb.AppendLine("- Use create_batch / set_rect_transform_batch / set_image_batch / set_text_properties_batch.");
-                    sb.AppendLine("- Use get_ui_state_digest instead of many inspect_components calls.");
-                    sb.AppendLine("- After the first complete build, take_screenshot to enter verification.");
+                    sb.AppendLine("- Use get_ui_state_digest on the root once instead of repeated inspect_components or child digest calls.");
+                    sb.AppendLine("- After the first complete build, call take_screenshot(analyze=true) to enter verification.");
                     break;
                 case AgentPhase.VerifyAndFix:
-                    sb.AppendLine("- take_screenshot → analyze_screenshot → report_visual_verdict.");
+                    sb.AppendLine("- Chain: take_screenshot(analyze=true) → report_visual_verdict (skip separate analyze_screenshot).");
+                    sb.AppendLine("- get_ui_state_digest on the root already returns all descendant nodes; do not re-query child subtrees.");
                     sb.AppendLine("- Fix only named mismatches. At most 3 fix rounds. If a sprite is wrong, preview_sprites_sheet once.");
                     break;
                 case AgentPhase.Finalize:
-                    sb.AppendLine("- Stop editing. Save the prefab if required, then summarize remaining differences honestly.");
+                    sb.AppendLine("- Stop editing. Call save_as_prefab / apply_prefab directly (no extra get_ui_state_digest needed), then summarize remaining differences honestly.");
                     break;
             }
             sb.AppendLine();
@@ -739,17 +740,18 @@ namespace Indey.UIPrefabBuilder.Core
                     sb.AppendLine("- Tabs use create_tab_bar, choosable cells use create_toggle, name rows use create_inputfield, bars use create_slider.");
                     sb.AppendLine("- instantiate_prefab only when the mode allows that SubComponent.");
                     sb.AppendLine("- Inspect with get_ui_state_digest, not repeated inspect_components.");
-                    sb.AppendLine("- After the first complete build, take_screenshot.");
+                    sb.AppendLine("- After the first complete build, call take_screenshot(analyze=true).");
                     break;
                 case AgentPhase.VerifyAndFix:
-                    sb.AppendLine("- Chain: take_screenshot → analyze_screenshot → report_visual_verdict on the SAME latest capture.");
+                    sb.AppendLine("- Chain: take_screenshot(analyze=true) → report_visual_verdict on the SAME latest capture (no separate analyze_screenshot needed).");
                     sb.AppendLine("- Keep explicitly missing bindings as default Images with no sprite; report them honestly, never try to replace them. Check for accidental missing sprites, empty text, one shared font size, untextured buttons or factory defaults elsewhere.");
+                    sb.AppendLine("- If you already called get_ui_state_digest on the root, do not call it again on child nodes.");
                     sb.AppendLine("- Fix only named mismatches in place. Do not rebuild from scratch. At most 3 fix rounds.");
                     sb.AppendLine("- If a sprite looks wrong, preview_sprites_sheet once, then set_image_batch.");
-                    sb.AppendLine("- Any scene edit invalidates the capture. Retake after every fix.");
+                    sb.AppendLine("- Any scene edit invalidates the capture. Retake with take_screenshot(analyze=true) after every fix.");
                     break;
                 case AgentPhase.Finalize:
-                    sb.AppendLine("- Stop editing. Save or apply the prefab if required.");
+                    sb.AppendLine("- Stop editing. Call save_as_prefab or apply_prefab directly without calling get_ui_state_digest again.");
                     sb.AppendLine("- Summarize honestly: what matches, which sprites are still missing, and remaining visual differences.");
                     break;
                 default:
@@ -1225,7 +1227,7 @@ namespace Indey.UIPrefabBuilder.Core
         private static string ImageArchiveRole(string toolName, int index)
         {
             if (toolName == "crop_design_image") return "crop";
-            if (toolName == "analyze_screenshot") return index == 0 ? "screenshot" : "reference";
+            if (toolName == "analyze_screenshot" || toolName == "take_screenshot") return index == 0 ? "screenshot" : "reference";
             return index == 0 ? "screenshot" : "image";
         }
 
@@ -1589,12 +1591,15 @@ namespace Indey.UIPrefabBuilder.Core
                 }
 
                 var execArgs = call.Arguments;
-                if (call.Name == "analyze_screenshot" && !string.IsNullOrEmpty(_designImageAssetPath))
+                if ((call.Name == "analyze_screenshot" || call.Name == "take_screenshot")
+                    && !string.IsNullOrEmpty(_designImageAssetPath))
                 {
                     try
                     {
                         var argsObj = JObject.Parse(execArgs ?? "{}");
-                        if (string.IsNullOrEmpty(argsObj["referenceImagePath"]?.ToString()))
+                        var needsRef = call.Name == "analyze_screenshot"
+                            || argsObj["analyze"]?.Value<bool>() == true;
+                        if (needsRef && string.IsNullOrEmpty(argsObj["referenceImagePath"]?.ToString()))
                         {
                             argsObj["referenceImagePath"] = _designImageAssetPath;
                             execArgs = argsObj.ToString();
@@ -1685,8 +1690,10 @@ namespace Indey.UIPrefabBuilder.Core
                             _latestScreenshotPath = resultObj["filePath"]?.ToString();
                             _latestCaptureId = resultObj["captureId"]?.ToString();
                             // A new valid capture invalidates prior analysis/verdict of an older image.
-                            _didAnalyzeScreenshot = false;
-                            _lastAnalyzedScreenshotPath = null;
+                            var inlineAnalyzed = resultObj["_multimodal"]?.Value<bool>() == true
+                                && resultObj["validCapture"]?.Value<bool>() != false;
+                            _didAnalyzeScreenshot = inlineAnalyzed;
+                            _lastAnalyzedScreenshotPath = inlineAnalyzed ? _latestScreenshotPath : null;
                             _verdictScreenshotPath = null;
                             _verdictMatches = false;
                         }
@@ -1867,7 +1874,8 @@ namespace Indey.UIPrefabBuilder.Core
             bool stepHasUiTool = false;
             foreach (var call in toolCalls)
             {
-                if (call.Name == "analyze_screenshot") stepHasAnalyze = true;
+                if (call.Name == "analyze_screenshot"
+                    || (call.Name == "take_screenshot" && _didAnalyzeScreenshot)) stepHasAnalyze = true;
                 else if (call.Name == "execute_code") stepHasExecuteCode = true;
                 // execute_code is itself a build tool, so the spiral check has to compare against the
                 // dedicated UI tools only — otherwise the condition can never be true.

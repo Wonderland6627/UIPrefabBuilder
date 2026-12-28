@@ -2377,6 +2377,25 @@ namespace Indey.UIPrefabBuilder.Skills
                     ["capturePath"] = capturePath
                 };
 
+                if (Bool(args, "analyze", false))
+                {
+                    var analyzeArgs = new JObject
+                    {
+                        ["screenshotPath"] = assetPath,
+                        ["referenceImagePath"] = Str(args, "referenceImagePath", null)
+                    };
+                    var analyzeJson = DoAnalyzeScreenshot(analyzeArgs);
+                    var analyzeObj = JObject.Parse(analyzeJson);
+                    if (analyzeObj["success"]?.Value<bool>() == true)
+                    {
+                        result["message"] = analyzeObj["message"];
+                        result["_multimodal"] = analyzeObj["_multimodal"];
+                        result["_images"] = analyzeObj["_images"];
+                        result["_imagePaths"] = analyzeObj["_imagePaths"];
+                        result["_hint"] = analyzeObj["_hint"];
+                    }
+                }
+
                 return result.ToString();
             }
             catch (Exception e)
@@ -3282,7 +3301,7 @@ namespace Indey.UIPrefabBuilder.Skills
             var missing = new List<string>();
             foreach (var leaf in boxes)
             {
-                if (!IsLeafCovered(leaf.Box, claims))
+                if (!IsLeafCovered(leaf.Label, leaf.Box, claims))
                     missing.Add(leaf.Label);
             }
             return missing;
@@ -3357,15 +3376,24 @@ namespace Indey.UIPrefabBuilder.Skills
             return Mathf.Abs(sw / (float)sh - canvasW / canvasH) <= 0.15f;
         }
 
-        private static bool IsLeafCovered(Rect leaf, List<VisibleClaim> claims)
+        private static bool IsLeafCovered(string leafLabel, Rect leaf, List<VisibleClaim> claims)
         {
             float leafArea = leaf.width * leaf.height;
             if (leafArea <= 0.000001f) return false;
+            var leafCenter = leaf.center;
             foreach (var claim in claims)
             {
                 float claimArea = claim.Region.width * claim.Region.height;
                 if (claimArea > leafArea * LeafBoxAreaMultiple) continue;
                 if (IntersectionArea(claim.Region, leaf) >= leafArea * LeafCoverFraction)
+                    return true;
+
+                // Allow small shifted elements (e.g. an info icon following a text label) when the
+                // model explicitly labeled the same part with a comparable box near the measured position.
+                if (!string.IsNullOrEmpty(leafLabel)
+                    && string.Equals(claim.Label?.Trim(), leafLabel, StringComparison.OrdinalIgnoreCase)
+                    && claimArea >= leafArea * 0.2f
+                    && Vector2.Distance(claim.Region.center, leafCenter) <= 0.08f)
                     return true;
             }
             return false;

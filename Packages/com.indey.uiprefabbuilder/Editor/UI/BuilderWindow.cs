@@ -201,6 +201,7 @@ namespace Indey.UIPrefabBuilder.UI
                 _sessions.SessionHistoryRestored -= OnSessionHistoryRestored;
             ConsoleLogger.OnLogAdded -= OnLogAdded;
             if (_planWindow != null && _planWindow.TrySave()) _planWindow.Close();
+            _settingsPanel?.Dispose();
             _projectConfigPanel?.Dispose();
             PersistSession();
             _agent?.Dispose();
@@ -522,8 +523,8 @@ namespace Indey.UIPrefabBuilder.UI
             EditorGUILayout.BeginHorizontal();
             GUILayout.Label("Chat History", BuilderStyles.SectionLabel);
             GUILayout.FlexibleSpace();
-            if (GUILayout.Button(new GUIContent("Open Folder", "打开 Sessions 目录。日志在旁边的 Logs 目录，附件在 Attachments 目录，文件名与会话相同。"),
-                    EditorStyles.miniButton, GUILayout.Width(88)))
+            if (GUILayout.Button(new GUIContent("Open", "打开 Sessions 目录。日志在旁边的 Logs 目录，附件在 Attachments 目录，文件名与会话相同。"),
+                    EditorStyles.miniButton, GUILayout.Width(50)))
                 SessionManager.OpenDirectory(SessionManager.SessionDir);
             EditorGUILayout.EndHorizontal();
             GUILayout.Space(4);

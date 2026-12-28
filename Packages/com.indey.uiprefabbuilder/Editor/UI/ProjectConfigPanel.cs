@@ -10,7 +10,8 @@ namespace Indey.UIPrefabBuilder.UI
     public class ProjectConfigPanel : IDisposable
     {
         private Vector2 _scroll;
-        private bool _dirty;
+        private bool _pendingSave;
+        private double _pendingSince;
         private bool _editable = true;
         private bool _clearFocusNextDraw;
 
@@ -23,6 +24,7 @@ namespace Indey.UIPrefabBuilder.UI
         private bool _foldRefs;
         private float _panelWidth = 300f;
 
+        private const double SaveDebounceSeconds = 0.4;
         private const float PreviewSize = 56f;
         private const int NoHover = int.MinValue;
         private const int SpriteBarHover = -2;
@@ -48,13 +50,17 @@ namespace Indey.UIPrefabBuilder.UI
 
         public void Dispose()
         {
+            FlushPendingSave();
             Undo.undoRedoPerformed -= OnUndoRedoPerformed;
         }
 
         private void OnUndoRedoPerformed()
         {
             _clearFocusNextDraw = true;
-            _dirty = ProjectConfig.IsModifiedFromDisk();
+            if (ProjectConfig.IsModifiedFromDisk())
+                MarkPendingSave();
+            else
+                _pendingSave = false;
             ClearAssetCaches();
             _repaint?.Invoke();
         }
@@ -62,7 +68,28 @@ namespace Indey.UIPrefabBuilder.UI
         private void RecordUndo(string actionName)
         {
             ProjectConfig.RecordUndo(actionName);
-            _dirty = true;
+            MarkPendingSave();
+        }
+
+        private void MarkPendingSave()
+        {
+            _pendingSave = true;
+            _pendingSince = EditorApplication.timeSinceStartup;
+        }
+
+        private void TryFlushPendingSave()
+        {
+            if (!_pendingSave) return;
+            if (EditorApplication.timeSinceStartup - _pendingSince < SaveDebounceSeconds) return;
+            FlushPendingSave();
+        }
+
+        public void FlushPendingSave()
+        {
+            if (!_pendingSave) return;
+            _pendingSave = false;
+            if (!ProjectConfig.HasConfigFile) return;
+            ProjectConfig.SaveQuiet();
         }
 
         public void Draw(Rect rect, Action requestRepaint = null)
@@ -96,7 +123,7 @@ namespace Indey.UIPrefabBuilder.UI
             }
 
             GUILayout.BeginArea(rect);
-            DrawToolbar(_editable);
+            DrawToolbar();
             _scroll = EditorGUILayout.BeginScrollView(_scroll);
 
             if (!_editable)
@@ -127,43 +154,27 @@ namespace Indey.UIPrefabBuilder.UI
             EditorGUILayout.EndScrollView();
             GUILayout.EndArea();
 
+            TryFlushPendingSave();
             if (_requestRepaint)
                 _repaint?.Invoke();
         }
 
-        private void DrawToolbar(bool editable)
+        private void DrawToolbar()
         {
             BuilderStyles.DrawPanelToolbar("Project Config", () =>
             {
-                if (editable && _dirty)
-                    BuilderStyles.ColoredLabel("*", BuilderStyles.Dirty, BuilderStyles.PanelTitle, GUILayout.Width(8));
-
                 GUILayout.FlexibleSpace();
 
                 if (GUILayout.Button("Refresh", EditorStyles.toolbarButton, GUILayout.Width(54)))
                     RefreshFromDisk();
-
-                EditorGUI.BeginDisabledGroup(!editable);
-                if (GUILayout.Button("Save", EditorStyles.toolbarButton, GUILayout.Width(40)))
-                {
-                    ProjectConfig.Save();
-                    _dirty = false;
-                    ClearAssetCaches();
-                }
-                EditorGUI.EndDisabledGroup();
             }, 85f);
         }
 
         private void RefreshFromDisk()
         {
-            if (_dirty && !EditorUtility.DisplayDialog(
-                "Refresh Project Config",
-                "Discard unsaved changes and reload from ProjectSettings/UIPrefabBuilderConfig.json?",
-                "Refresh", "Cancel"))
-                return;
-
+            FlushPendingSave();
             ProjectConfig.Reload();
-            _dirty = false;
+            _pendingSave = false;
             _clearFocusNextDraw = true;
             ClearAssetCaches();
             _requestRepaint = true;

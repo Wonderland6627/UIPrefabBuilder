@@ -229,7 +229,7 @@ namespace Indey.UIPrefabBuilder.UI
 
                 GUILayout.FlexibleSpace();
 
-                if (GUILayout.Button("Open", EditorStyles.toolbarButton, GUILayout.Width(40)))
+                if (GUILayout.Button(new GUIContent("Open", "Open log folder"), EditorStyles.toolbarButton, GUILayout.Width(40)))
                     ConsoleLogger.OpenLogDirectory();
                 if (GUILayout.Button("Clear", EditorStyles.toolbarButton, GUILayout.Width(40)))
                     ConsoleLogger.Clear();

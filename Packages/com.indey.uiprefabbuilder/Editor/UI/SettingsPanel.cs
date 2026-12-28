@@ -8,11 +8,12 @@ using UnityEngine;
 
 namespace Indey.UIPrefabBuilder.UI
 {
-    public class SettingsPanel
+    public class SettingsPanel : IDisposable
     {
-        private string _apiKeyDisplay = "";
+        private static SettingsApiKeyUndoHost _apiKeyUndoHost;
         private bool _showKey;
         private bool _keyLoaded;
+        private bool _clearFocusNextDraw;
         private bool _foldLlm = true;
         private bool _foldAgent = true;
         private bool _foldIndexing = true;
@@ -30,12 +31,70 @@ namespace Indey.UIPrefabBuilder.UI
         private long _textSize;
         private long _indexMetaSize;
         private long _indexVectorSize;
+        private bool _pendingSave;
+        private double _pendingSince;
+
+        private const double SaveDebounceSeconds = 0.4;
+
+        public SettingsPanel()
+        {
+            Undo.undoRedoPerformed += OnUndoRedoPerformed;
+        }
+
+        public void Dispose()
+        {
+            FlushPendingSave();
+            Undo.undoRedoPerformed -= OnUndoRedoPerformed;
+        }
+
+        private static SettingsApiKeyUndoHost EnsureApiKeyUndoHost()
+        {
+            if (_apiKeyUndoHost == null)
+            {
+                _apiKeyUndoHost = ScriptableObject.CreateInstance<SettingsApiKeyUndoHost>();
+                _apiKeyUndoHost.hideFlags = HideFlags.HideAndDontSave;
+            }
+            return _apiKeyUndoHost;
+        }
+
+        private string ApiKeyValue
+        {
+            get => EnsureApiKeyUndoHost().apiKey ?? "";
+            set => EnsureApiKeyUndoHost().apiKey = value ?? "";
+        }
+
+        private void OnUndoRedoPerformed()
+        {
+            _clearFocusNextDraw = true;
+            VisionCapabilityProbe.InvalidateCache();
+            MarkPendingSave();
+            RequestRepaint();
+        }
+
+        private void RecordSettingsUndo(BuilderSettings settings, string actionName)
+        {
+            if (settings == null) return;
+            Undo.RecordObject(settings, actionName);
+            MarkPendingSave();
+        }
+
+        private void RecordApiKeyUndo(string actionName)
+        {
+            Undo.RecordObject(EnsureApiKeyUndoHost(), actionName);
+            MarkPendingSave();
+        }
+
+        private void RecordProjectConfigUndo(string actionName)
+        {
+            ProjectConfig.RecordUndo(actionName);
+            MarkPendingSave();
+        }
 
         private void EnsureKeyLoaded()
         {
             if (_keyLoaded) return;
             _keyLoaded = true;
-            _apiKeyDisplay = SecureKeyStore.LoadApiKey();
+            ApiKeyValue = SecureKeyStore.LoadApiKey();
         }
 
         private void EnsureRepaintOnDownload()
@@ -79,6 +138,7 @@ namespace Indey.UIPrefabBuilder.UI
             var newModel = EditorGUILayout.TextField("Model", settings.ModelName);
             if (EditorGUI.EndChangeCheck())
             {
+                RecordSettingsUndo(settings, "Edit LLM Endpoint");
                 if (newBaseUrl != settings.BaseUrl || newModel != settings.ModelName)
                     VisionCapabilityProbe.InvalidateCache();
                 settings.BaseUrl = newBaseUrl;
@@ -87,18 +147,30 @@ namespace Indey.UIPrefabBuilder.UI
 
             EditorGUILayout.BeginHorizontal();
             GUILayout.Label("API Key", GUILayout.Width(60));
-            if (_showKey)
-                _apiKeyDisplay = EditorGUILayout.TextField(_apiKeyDisplay);
-            else
-                _apiKeyDisplay = EditorGUILayout.PasswordField(_apiKeyDisplay, GUILayout.ExpandWidth(true));
+            EditorGUI.BeginChangeCheck();
+            var currentKey = ApiKeyValue;
+            var newKey = _showKey
+                ? EditorGUILayout.TextField(currentKey)
+                : EditorGUILayout.PasswordField(currentKey, GUILayout.ExpandWidth(true));
+            if (EditorGUI.EndChangeCheck() && !string.Equals(newKey, currentKey, StringComparison.Ordinal))
+            {
+                RecordApiKeyUndo("Edit API Key");
+                ApiKeyValue = newKey;
+            }
             if (GUILayout.Button(_showKey ? "Hide" : "Show", EditorStyles.miniButton, GUILayout.Width(40)))
                 _showKey = !_showKey;
             EditorGUILayout.EndHorizontal();
 
-            settings.Temperature = EditorGUILayout.FloatField("Temperature (-1=default)", settings.Temperature);
-
+            EditorGUI.BeginChangeCheck();
+            var newTemperature = EditorGUILayout.FloatField("Temperature (-1=default)", settings.Temperature);
             var contextWindow = EditorGUILayout.IntField("Context Window (0 = Auto)", settings.ContextWindowTokens);
-            settings.ContextWindowTokens = contextWindow < 0 ? 0 : contextWindow;
+            var clampedWindow = contextWindow < 0 ? 0 : contextWindow;
+            if (EditorGUI.EndChangeCheck() && (!Mathf.Approximately(newTemperature, settings.Temperature) || clampedWindow != settings.ContextWindowTokens))
+            {
+                RecordSettingsUndo(settings, "Edit LLM Parameters");
+                settings.Temperature = newTemperature;
+                settings.ContextWindowTokens = clampedWindow;
+            }
             var resolvedWindow = ContextUsageTracker.ResolveContextWindow(settings);
             EditorGUILayout.HelpBox(
                 settings.ContextWindowTokens <= 0
@@ -116,6 +188,7 @@ namespace Indey.UIPrefabBuilder.UI
                     BeginVisionProbe(settings);
                 else
                 {
+                    RecordSettingsUndo(settings, "Toggle Supports Vision");
                     settings.SupportsVision = false;
                     settings.AutoDisableVisualVerification();
                     _visionProbeStatus = "";
@@ -141,7 +214,7 @@ namespace Indey.UIPrefabBuilder.UI
         {
             if (_visionProbeInProgress) return;
 
-            SecureKeyStore.SaveApiKey(_apiKeyDisplay ?? "");
+            SecureKeyStore.SaveApiKey(ApiKeyValue);
             settings.Save();
 
             _visionProbeInProgress = true;
@@ -182,7 +255,7 @@ namespace Indey.UIPrefabBuilder.UI
 
         private void PersistKeyAndSettings(BuilderSettings settings)
         {
-            SecureKeyStore.SaveApiKey(_apiKeyDisplay ?? "");
+            SecureKeyStore.SaveApiKey(ApiKeyValue);
             settings.Save();
         }
 
@@ -200,18 +273,30 @@ namespace Indey.UIPrefabBuilder.UI
 
             var settings = BuilderSettings.Get();
 
-            settings.OutputLanguage = (AgentLanguage)EditorGUILayout.EnumPopup(
+            EditorGUI.BeginChangeCheck();
+            var newOutputLanguage = (AgentLanguage)EditorGUILayout.EnumPopup(
                 new GUIContent("Output Language", "Language for replies, plans, and session titles. Thinking summaries depend on model support."),
                 settings.OutputLanguage);
-            settings.RequestTimeoutSeconds = EditorGUILayout.IntField("Timeout (s)", settings.RequestTimeoutSeconds);
-            settings.MaxAgentSteps = EditorGUILayout.IntField("Max Steps (0=\u221e)", settings.MaxAgentSteps);
-            settings.MaxRetryCount = EditorGUILayout.IntField("Max Retries", settings.MaxRetryCount);
-            settings.ExecuteTimeoutSeconds = EditorGUILayout.IntField("Exec Timeout (s)", settings.ExecuteTimeoutSeconds);
-            settings.AutoExecute = EditorGUILayout.Toggle("Auto Execute", settings.AutoExecute);
+            var newRequestTimeout = EditorGUILayout.IntField("Timeout (s)", settings.RequestTimeoutSeconds);
+            var newMaxSteps = EditorGUILayout.IntField("Max Steps (0=\u221e)", settings.MaxAgentSteps);
+            var newMaxRetries = EditorGUILayout.IntField("Max Retries", settings.MaxRetryCount);
+            var newExecTimeout = EditorGUILayout.IntField("Exec Timeout (s)", settings.ExecuteTimeoutSeconds);
+            var newAutoExecute = EditorGUILayout.Toggle("Auto Execute", settings.AutoExecute);
 
             GUILayout.Space(BuilderStyles.SubGap);
             GUILayout.Label("Thinking", BuilderStyles.SectionLabel);
-            settings.EnableReasoning = EditorGUILayout.Toggle("Enable Deep Thinking", settings.EnableReasoning);
+            var newEnableReasoning = EditorGUILayout.Toggle("Enable Deep Thinking", settings.EnableReasoning);
+            if (EditorGUI.EndChangeCheck())
+            {
+                RecordSettingsUndo(settings, "Edit Agent Settings");
+                settings.OutputLanguage = newOutputLanguage;
+                settings.RequestTimeoutSeconds = newRequestTimeout;
+                settings.MaxAgentSteps = newMaxSteps;
+                settings.MaxRetryCount = newMaxRetries;
+                settings.ExecuteTimeoutSeconds = newExecTimeout;
+                settings.AutoExecute = newAutoExecute;
+                settings.EnableReasoning = newEnableReasoning;
+            }
             EditorGUILayout.HelpBox("When enabled, the model uses its own default thinking mode and the client records any returned thinking summary. Applies to multimodal models that support thinking, including OpenAI, Gemini, DeepSeek, Grok, and Qwen.", MessageType.None);
 
             GUILayout.Space(BuilderStyles.SubGap);
@@ -220,7 +305,10 @@ namespace Indey.UIPrefabBuilder.UI
             var currentVer = settings.EnableVisualVerification && settings.SupportsVision;
             var ver = EditorGUILayout.Toggle("Visual Verification", currentVer);
             if (settings.SupportsVision && ver != currentVer)
+            {
+                RecordSettingsUndo(settings, "Toggle Visual Verification");
                 settings.SetVisualVerificationByUser(ver);
+            }
             else if (!settings.SupportsVision)
                 settings.AutoDisableVisualVerification();
             EditorGUI.EndDisabledGroup();
@@ -245,7 +333,12 @@ namespace Indey.UIPrefabBuilder.UI
             GUILayout.Space(BuilderStyles.SubGap);
 
             var settings = BuilderSettings.Get();
-            settings.EnableAssetIndexing = EditorGUILayout.Toggle("Enable Asset Indexing", settings.EnableAssetIndexing);
+            var newEnableIndexing = EditorGUILayout.Toggle("Enable Asset Indexing", settings.EnableAssetIndexing);
+            if (newEnableIndexing != settings.EnableAssetIndexing)
+            {
+                RecordSettingsUndo(settings, "Toggle Asset Indexing");
+                settings.EnableAssetIndexing = newEnableIndexing;
+            }
 
             if (!settings.EnableAssetIndexing)
             {
@@ -343,7 +436,12 @@ namespace Indey.UIPrefabBuilder.UI
             EditorGUILayout.BeginHorizontal();
             GUILayout.Space(16);
             GUILayout.Label("Path:", EditorStyles.miniLabel, GUILayout.Width(30));
-            settings.EmbeddingModelPath = EditorGUILayout.TextField(settings.EmbeddingModelPath);
+            var newModelPath = EditorGUILayout.TextField(settings.EmbeddingModelPath);
+            if (!string.Equals(newModelPath, settings.EmbeddingModelPath, StringComparison.Ordinal))
+            {
+                RecordSettingsUndo(settings, "Edit Embedding Model Path");
+                settings.EmbeddingModelPath = newModelPath;
+            }
             EditorGUILayout.EndHorizontal();
         }
 
@@ -453,7 +551,12 @@ namespace Indey.UIPrefabBuilder.UI
             for (int i = 0; i < ic.ignorePatterns.Count; i++)
             {
                 EditorGUILayout.BeginHorizontal();
-                ic.ignorePatterns[i] = EditorGUILayout.TextField(ic.ignorePatterns[i]);
+                var newPattern = EditorGUILayout.TextField(ic.ignorePatterns[i]);
+                if (!string.Equals(newPattern, ic.ignorePatterns[i], StringComparison.Ordinal))
+                {
+                    RecordProjectConfigUndo("Edit Ignore Pattern");
+                    ic.ignorePatterns[i] = newPattern;
+                }
                 if (GUILayout.Button("\u00d7", EditorStyles.miniButton, GUILayout.Width(BuilderStyles.RemoveIconWidth)))
                     removeIdx = i;
                 EditorGUILayout.EndHorizontal();
@@ -461,16 +564,16 @@ namespace Indey.UIPrefabBuilder.UI
 
             if (removeIdx >= 0)
             {
+                RecordProjectConfigUndo("Remove Ignore Pattern");
                 ic.ignorePatterns.RemoveAt(removeIdx);
-                ProjectConfig.Save();
             }
 
             EditorGUILayout.BeginHorizontal();
             GUILayout.FlexibleSpace();
             if (GUILayout.Button("+ Add Pattern", EditorStyles.miniButton, GUILayout.Width(BuilderStyles.AddLabeledWidth)))
             {
+                RecordProjectConfigUndo("Add Ignore Pattern");
                 ic.ignorePatterns.Add("*.png");
-                ProjectConfig.Save();
             }
             EditorGUILayout.EndHorizontal();
 
@@ -485,10 +588,14 @@ namespace Indey.UIPrefabBuilder.UI
             GUILayout.Label("Search Parameters", BuilderStyles.SectionLabel);
 
             EditorGUI.BeginChangeCheck();
-            ic.topKDefault = EditorGUILayout.IntField("Top K Results", ic.topKDefault);
-            ic.minConfidenceThreshold = EditorGUILayout.Slider("Min Confidence", ic.minConfidenceThreshold, 0f, 1f);
+            var newTopK = EditorGUILayout.IntField("Top K Results", ic.topKDefault);
+            var newMinConf = EditorGUILayout.Slider("Min Confidence", ic.minConfidenceThreshold, 0f, 1f);
             if (EditorGUI.EndChangeCheck())
-                ProjectConfig.Save();
+            {
+                RecordProjectConfigUndo("Edit Search Parameters");
+                ic.topKDefault = newTopK;
+                ic.minConfidenceThreshold = newMinConf;
+            }
         }
 
         private void DrawIndexActions()
@@ -559,7 +666,7 @@ namespace Indey.UIPrefabBuilder.UI
                 }
             }
 
-            if (GUILayout.Button("Open Folder", EditorStyles.miniButton, GUILayout.Width(80)))
+            if (GUILayout.Button(new GUIContent("Open", "Open index folder"), EditorStyles.miniButton, GUILayout.Width(50)))
             {
                 if (!System.IO.Directory.Exists(indexDir))
                     System.IO.Directory.CreateDirectory(indexDir);
@@ -604,21 +711,38 @@ namespace Indey.UIPrefabBuilder.UI
             {
                 GUILayout.FlexibleSpace();
 
-                if (GUILayout.Button("Open Config Folder", EditorStyles.toolbarButton, GUILayout.Width(120)))
+                if (GUILayout.Button(new GUIContent("Open", "Open settings folder"), EditorStyles.toolbarButton, GUILayout.Width(50)))
                     OpenBuilderSettingsFolder();
-                if (GUILayout.Button("Save Settings", EditorStyles.toolbarButton, GUILayout.Width(90)))
-                    SaveAllSettings();
             }, 55f);
+        }
+
+        private void MarkPendingSave()
+        {
+            _pendingSave = true;
+            _pendingSince = EditorApplication.timeSinceStartup;
+        }
+
+        private void TryFlushPendingSave()
+        {
+            if (!_pendingSave) return;
+            if (EditorApplication.timeSinceStartup - _pendingSince < SaveDebounceSeconds) return;
+            FlushPendingSave();
+        }
+
+        public void FlushPendingSave()
+        {
+            if (!_pendingSave) return;
+            _pendingSave = false;
+            SaveAllSettings();
         }
 
         private void SaveAllSettings()
         {
             EnsureKeyLoaded();
-            SecureKeyStore.SaveApiKey(_apiKeyDisplay);
+            SecureKeyStore.SaveApiKey(ApiKeyValue);
             BuilderSettings.Get().Save();
-            ProjectConfig.Save();
+            ProjectConfig.SaveQuiet();
             _fileStatusDirty = true;
-            ConsoleLogger.Log("Settings saved");
         }
 
         private void EnsureFileStatus()
@@ -642,8 +766,9 @@ namespace Indey.UIPrefabBuilder.UI
             _fileStatusDirty = false;
         }
 
-        private static void OpenBuilderSettingsFolder()
+        private void OpenBuilderSettingsFolder()
         {
+            FlushPendingSave();
             BuilderSettings.Get().Save();
             var dir = BuilderSettings.SettingsFolder;
             if (string.IsNullOrEmpty(dir)) return;
@@ -668,21 +793,37 @@ namespace Indey.UIPrefabBuilder.UI
 
         public void Draw(Rect rect)
         {
+            if (_clearFocusNextDraw)
+            {
+                _clearFocusNextDraw = false;
+                GUI.FocusControl(null);
+                EditorGUIUtility.editingTextField = false;
+            }
+
             BuilderStyles.EnsureStyles();
             GUILayout.BeginArea(rect);
             DrawSettingsToolbar();
             _scroll = EditorGUILayout.BeginScrollView(_scroll);
 
+            EditorGUI.BeginChangeCheck();
             DrawLLMSettings();
             GUILayout.Space(BuilderStyles.SectionGap);
             DrawAgentSettings();
             GUILayout.Space(BuilderStyles.SectionGap);
             DrawAssetIndexing();
+            if (EditorGUI.EndChangeCheck())
+                MarkPendingSave();
 
+            TryFlushPendingSave();
             EditorGUILayout.EndScrollView();
             GUILayout.EndArea();
         }
 
         #endregion
+    }
+
+    internal sealed class SettingsApiKeyUndoHost : ScriptableObject
+    {
+        public string apiKey = "";
     }
 }

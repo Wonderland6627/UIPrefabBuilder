@@ -105,20 +105,28 @@ namespace Indey.UIPrefabBuilder.Config
             Load();
         }
 
-        public static void Save()
+        public static void Save() => SaveInternal(log: true, normalize: true);
+
+        /// <summary>
+        /// Autosave path: writes without normalizing (so in-progress blank rows survive)
+        /// and without logging (called on nearly every edit).
+        /// </summary>
+        public static void SaveQuiet() => SaveInternal(log: false, normalize: false);
+
+        private static void SaveInternal(bool log, bool normalize)
         {
             var cfg = Current;
             if (cfg == null) return;
             try
             {
-                Normalize(cfg);
+                if (normalize) Normalize(cfg);
                 var dir = Path.GetDirectoryName(ConfigPath);
                 if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
                 var json = JsonConvert.SerializeObject(cfg, Formatting.Indented);
                 File.WriteAllText(ConfigPath, json, Encoding.UTF8);
                 _hasConfigFile = true;
                 _savedSnapshotJson = SerializeSnapshot(cfg);
-                ConsoleLogger.Log("[ProjectConfig] Saved to " + ConfigPath);
+                if (log) ConsoleLogger.Log("[ProjectConfig] Saved to " + ConfigPath);
             }
             catch (Exception e)
             {

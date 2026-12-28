@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEditor;
 using UnityEngine;
 
@@ -248,6 +249,42 @@ namespace Indey.UIPrefabBuilder.UI
         public static GUIStyle CreateInputStyle()
         {
             return new GUIStyle(EditorStyles.textArea) { wordWrap = true, fontSize = 13 };
+        }
+
+        private static readonly Dictionary<string, Texture2D> IconCache = new Dictionary<string, Texture2D>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, GUIContent> IconContentCache = new Dictionary<string, GUIContent>(StringComparer.Ordinal);
+
+        public static Texture2D LoadIcon(string iconName)
+        {
+            if (string.IsNullOrEmpty(iconName)) return null;
+            if (IconCache.TryGetValue(iconName, out var cached) && cached != null) return cached;
+            var icon = Resources.Load<Texture2D>("Icons/" + iconName);
+            IconCache[iconName] = icon;
+            return icon;
+        }
+
+        public static GUIContent IconContent(string iconName, string tooltip = null, string fallbackText = null)
+        {
+            var key = (iconName ?? "") + "\u001f" + (tooltip ?? "") + "\u001f" + (fallbackText ?? "");
+            if (IconContentCache.TryGetValue(key, out var cached) && (cached.image != null || LoadIcon(iconName) == null))
+                return cached;
+
+            var icon = LoadIcon(iconName);
+            var content = icon != null
+                ? new GUIContent(icon, tooltip ?? "")
+                : new GUIContent(fallbackText ?? iconName ?? "", tooltip ?? "");
+            IconContentCache[key] = content;
+            return content;
+        }
+
+        public static bool IconButton(string iconName, string tooltip = null, string fallbackText = null,
+            float width = 24f, float height = 18f, float fallbackWidth = 52f, GUIStyle style = null)
+        {
+            var content = IconContent(iconName, tooltip, fallbackText);
+            var buttonStyle = style ?? EditorStyles.miniButton;
+            if (content.image != null)
+                return GUILayout.Button(content, buttonStyle, GUILayout.Width(width), GUILayout.Height(height));
+            return GUILayout.Button(content, buttonStyle, GUILayout.Width(fallbackWidth), GUILayout.Height(height));
         }
     }
 }

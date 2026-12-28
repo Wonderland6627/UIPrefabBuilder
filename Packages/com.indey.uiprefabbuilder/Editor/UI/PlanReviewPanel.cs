@@ -12,6 +12,7 @@ namespace Indey.UIPrefabBuilder.UI
         private const float MinEditorWidth = 500f;
         private const float MinPreviewWidth = 280f;
         private const float SplitterWidth = 4f;
+        private const double HighlightDuration = 1.0;
         private SplitView _split;
         private Vector2 _scroll;
         private UIExecutionPlan _draft;
@@ -27,6 +28,10 @@ namespace Indey.UIPrefabBuilder.UI
         private readonly PlanEditHistory _history = new PlanEditHistory();
         private double _lastTypingTime;
         private readonly HashSet<PlanHierarchyNode> _hiddenNodes = new HashSet<PlanHierarchyNode>();
+        private readonly HashSet<PlanHierarchyNode> _highlightedNodes = new HashSet<PlanHierarchyNode>();
+        private double _highlightUntil;
+        private bool _highlightTicking;
+        private PlanHierarchyNode _pendingScrollNode;
         private readonly HashSet<PlanSpriteBinding> _missing = new HashSet<PlanSpriteBinding>();
         private readonly Dictionary<string, bool> _fold = new Dictionary<string, bool>();
         private readonly Dictionary<string, Sprite> _spriteCache = new Dictionary<string, Sprite>();
@@ -95,10 +100,16 @@ namespace Indey.UIPrefabBuilder.UI
                 _hiddenNodes.Clear();
                 _markdown = null;
             }
+            ClearHighlight();
             _history.Reset(_draft, _hiddenNodes);
             _tab = 0;
             _scroll = Vector2.zero;
             Repaint();
+        }
+
+        private void OnDisable()
+        {
+            StopHighlightTicker();
         }
 
         private void OnGUI()
@@ -137,7 +148,7 @@ namespace Indey.UIPrefabBuilder.UI
             using (new GUILayout.AreaScope(new Rect(0, 0, editorWidth, body.height)))
                 DrawEditor(editable, editorWidth);
             using (new GUILayout.AreaScope(new Rect(divider.xMax, 0, previewWidth, body.height)))
-                PlanPreview.Draw(_draft, LoadSprite, _hiddenNodes);
+                PlanPreview.Draw(_draft, LoadSprite, _hiddenNodes, _highlightedNodes, HighlightStrength());
         }
 
         private void HandleHistoryShortcuts()
@@ -163,6 +174,7 @@ namespace Indey.UIPrefabBuilder.UI
         private void MoveHistory(bool redo)
         {
             if (!_history.Move(redo, Editable, ref _draft, _hiddenNodes)) return;
+            ClearHighlight();
             GUI.FocusControl(null);
             GUIUtility.keyboardControl = 0;
             EditorGUIUtility.editingTextField = false;
@@ -279,7 +291,7 @@ namespace Indey.UIPrefabBuilder.UI
             });
 
             DrawSection("tree", $"UI Hierarchy ({_draft.hierarchyNodes.Count})", true, () => DrawHierarchy(editable));
-            DrawSection("sprites", $"Sprite Bindings ({_draft.spriteBindings.Count - _missing.Count})", editable, () => DrawSprites(false));
+            DrawSection("sprites", $"Sprite Bindings ({_draft.spriteBindings.Count - _missing.Count})", true, () => DrawSprites(false, editable));
             DrawMissing(editable);
         }
 
@@ -299,6 +311,7 @@ namespace Indey.UIPrefabBuilder.UI
             }
             EditorGUILayout.EndHorizontal();
 
+            float highlightStrength = HighlightStrength();
             for (int i = 0; i < _draft.hierarchyNodes.Count; i++)
             {
                 var node = _draft.hierarchyNodes[i];
@@ -306,6 +319,17 @@ namespace Indey.UIPrefabBuilder.UI
                 var key = "node" + i;
                 _fold.TryGetValue(key, out var expanded);
                 var row = EditorGUILayout.BeginHorizontal();
+                if (Event.current.type == EventType.Repaint)
+                {
+                    if (_pendingScrollNode == node)
+                    {
+                        _scroll.y = Mathf.Max(0f, row.y - 80f);
+                        _pendingScrollNode = null;
+                        Repaint();
+                    }
+                    if (highlightStrength > 0f && _highlightedNodes.Contains(node))
+                        DrawRowHighlight(row, highlightStrength);
+                }
                 bool isImage = node.controlType?.IndexOf("Image", StringComparison.OrdinalIgnoreCase) >= 0;
                 if (isImage && editable) HandleSpriteDrop(row, node);
                 GUILayout.Space(16 + HierarchyDepth(node) * 14);
@@ -318,7 +342,11 @@ namespace Indey.UIPrefabBuilder.UI
                     Repaint();
                 }
                 var label = $"{node.name}   ·   {node.controlType}   {node.width:0}×{node.height:0}   {node.text}";
-                _fold[key] = EditorGUILayout.Foldout(expanded, label, true);
+                bool nextExpanded = EditorGUILayout.Foldout(expanded, label, true);
+                _fold[key] = nextExpanded;
+                if (!expanded && nextExpanded) HighlightNode(node);
+                if (BuilderStyles.IconButton("icon_locate", "Highlight in Preview", "Locate", fallbackWidth: 48f))
+                    HighlightNode(node);
                 if (isImage)
                 {
                     using (new EditorGUI.DisabledScope(!editable))
@@ -416,22 +444,27 @@ namespace Indey.UIPrefabBuilder.UI
         {
             if (_missing.Count == 0) return;
             GUILayout.Space(8);
-            DrawSection("missing", $"Missing sprites ({_missing.Count})", editable, () =>
+            DrawSection("missing", $"Missing sprites ({_missing.Count})", true, () =>
             {
                 EditorGUILayout.HelpBox(editable
-                    ? "Assign a Sprite below. Unassigned slots build as default Images (Source Image: None)."
-                    : "Unassigned slots use default Images (Source Image: None).", MessageType.Info);
-                DrawSprites(true);
+                    ? "Click a card to highlight it in Preview. Assign a Sprite below; unassigned slots build as default Images (Source Image: None)."
+                    : "Click a card to highlight it in Preview. Unassigned slots use default Images (Source Image: None).", MessageType.Info);
+                DrawSprites(true, editable);
             });
         }
 
-        private void DrawSprites(bool missing)
+        private void DrawSprites(bool missing, bool editable)
         {
+            float highlightStrength = HighlightStrength();
             for (int i = 0; i < _draft.spriteBindings.Count; i++)
             {
                 var bind = _draft.spriteBindings[i];
                 if (bind == null || _missing.Contains(bind) != missing) continue;
-                EditorGUILayout.BeginHorizontal(EditorStyles.helpBox);
+                var nodes = FindNodesForBinding(bind);
+                var node = nodes.Count > 0 ? nodes[0] : null;
+                var cardRect = EditorGUILayout.BeginHorizontal(EditorStyles.helpBox);
+                if (Event.current.type == EventType.Repaint && highlightStrength > 0f && IsAnyHighlighted(nodes))
+                    DrawRowHighlight(cardRect, highlightStrength);
                 var sprite = bind.missing ? null : LoadSprite(bind.assetPath);
                 var preview = GUILayoutUtility.GetRect(40, 40, GUILayout.Width(40), GUILayout.Height(40));
                 if (sprite != null && sprite.texture != null)
@@ -446,11 +479,13 @@ namespace Indey.UIPrefabBuilder.UI
                     GUI.Label(preview, "None", EditorStyles.centeredGreyMiniLabel);
 
                 EditorGUILayout.BeginVertical();
-                var node = _draft.hierarchyNodes.Find(n => n != null && n.name == bind.nodeName)
-                    ?? _draft.hierarchyNodes.Find(n => n != null && !string.IsNullOrEmpty(bind.slot) && n.spriteSlot == bind.slot);
                 var name = node?.name ?? bind.nodeName;
                 var title = string.IsNullOrEmpty(bind.slot) ? name : string.IsNullOrEmpty(name) ? bind.slot : bind.slot + "   ·   " + name;
+                EditorGUILayout.BeginHorizontal();
                 EditorGUILayout.LabelField(title, EditorStyles.miniBoldLabel);
+                if (nodes.Count > 0 && BuilderStyles.IconButton("icon_hierarchy", "Jump to UI Hierarchy & highlight in Preview", "Hierarchy", fallbackWidth: 66f))
+                    HighlightNodes(nodes, jumpToHierarchy: true);
+                EditorGUILayout.EndHorizontal();
                 if (missing)
                 {
                     var analysis = string.IsNullOrWhiteSpace(bind.analysis) ? node?.notes : bind.analysis;
@@ -461,15 +496,134 @@ namespace Indey.UIPrefabBuilder.UI
                 }
                 if (!string.IsNullOrEmpty(bind.assetPath))
                     GUILayout.Label(bind.assetPath, EditorStyles.wordWrappedMiniLabel);
-                var picked = (Sprite)EditorGUILayout.ObjectField(sprite, typeof(Sprite), false);
-                if (picked != sprite) AssignSprite(bind, picked);
-                if (!Enum.TryParse<Image.Type>(bind.imageType, true, out var type) || !Enum.IsDefined(typeof(Image.Type), type))
-                    type = Image.Type.Simple;
-                var selected = (Image.Type)EditorGUILayout.EnumPopup("Image.Type", type);
-                if (selected != type) bind.imageType = selected.ToString();
+                using (new EditorGUI.DisabledScope(!editable))
+                {
+                    var picked = (Sprite)EditorGUILayout.ObjectField(sprite, typeof(Sprite), false);
+                    if (editable && picked != sprite) AssignSprite(bind, picked);
+                    if (!Enum.TryParse<Image.Type>(bind.imageType, true, out var type) || !Enum.IsDefined(typeof(Image.Type), type))
+                        type = Image.Type.Simple;
+                    var selected = (Image.Type)EditorGUILayout.EnumPopup("Image.Type", type);
+                    if (editable && selected != type) bind.imageType = selected.ToString();
+                }
                 EditorGUILayout.EndVertical();
                 EditorGUILayout.EndHorizontal();
+
+                if (nodes.Count == 0) continue;
+                var ev = Event.current;
+                if (ev.type == EventType.MouseDown && ev.button == 0 && cardRect.Contains(ev.mousePosition))
+                {
+                    HighlightNodes(nodes);
+                    ev.Use();
+                }
             }
+        }
+
+        private List<PlanHierarchyNode> FindNodesForBinding(PlanSpriteBinding bind)
+        {
+            var matches = new List<PlanHierarchyNode>();
+            if (bind == null || _draft?.hierarchyNodes == null) return matches;
+            foreach (var n in _draft.hierarchyNodes)
+            {
+                if (n == null) continue;
+                if (_draft.BindingFor(n) == bind
+                    || (!string.IsNullOrEmpty(bind.nodeName) && string.Equals(n.name, bind.nodeName, StringComparison.OrdinalIgnoreCase))
+                    || (!string.IsNullOrEmpty(bind.slot) && string.Equals(n.spriteSlot, bind.slot, StringComparison.OrdinalIgnoreCase)))
+                    matches.Add(n);
+            }
+            return matches;
+        }
+
+        private bool IsAnyHighlighted(List<PlanHierarchyNode> nodes)
+        {
+            if (_highlightedNodes.Count == 0 || nodes == null) return false;
+            for (int i = 0; i < nodes.Count; i++)
+                if (_highlightedNodes.Contains(nodes[i])) return true;
+            return false;
+        }
+
+        private void HighlightNode(PlanHierarchyNode node)
+        {
+            if (node == null) return;
+            HighlightNodes(new[] { node });
+        }
+
+        private void HighlightNodes(IEnumerable<PlanHierarchyNode> nodes, bool jumpToHierarchy = false)
+        {
+            _highlightedNodes.Clear();
+            PlanHierarchyNode first = null;
+            if (nodes != null)
+            {
+                foreach (var n in nodes)
+                {
+                    if (n == null) continue;
+                    if (first == null) first = n;
+                    _highlightedNodes.Add(n);
+                }
+            }
+            if (_highlightedNodes.Count == 0)
+            {
+                ClearHighlight();
+                return;
+            }
+            _highlightUntil = EditorApplication.timeSinceStartup + HighlightDuration;
+            StartHighlightTicker();
+            if (jumpToHierarchy && first != null)
+            {
+                GUI.FocusControl(null);
+                _tab = 1;
+                _fold["tree"] = true;
+                _pendingScrollNode = first;
+            }
+            Repaint();
+        }
+
+        private void ClearHighlight()
+        {
+            _highlightedNodes.Clear();
+            _pendingScrollNode = null;
+            _highlightUntil = 0;
+            StopHighlightTicker();
+        }
+
+        private float HighlightStrength()
+        {
+            if (_highlightedNodes.Count == 0) return 0f;
+            double remaining = _highlightUntil - EditorApplication.timeSinceStartup;
+            if (remaining <= 0) return 0f;
+            // Hold full brightness for the first 0.65s, then fade smoothly over the last 0.35s.
+            const double fadeWindow = 0.35;
+            return remaining >= fadeWindow ? 1f : Mathf.Clamp01((float)(remaining / fadeWindow));
+        }
+
+        private void StartHighlightTicker()
+        {
+            if (_highlightTicking) return;
+            _highlightTicking = true;
+            EditorApplication.update += TickHighlight;
+        }
+
+        private void StopHighlightTicker()
+        {
+            if (!_highlightTicking) return;
+            _highlightTicking = false;
+            EditorApplication.update -= TickHighlight;
+        }
+
+        private void TickHighlight()
+        {
+            if (_highlightedNodes.Count == 0 || EditorApplication.timeSinceStartup >= _highlightUntil)
+            {
+                _highlightedNodes.Clear();
+                StopHighlightTicker();
+            }
+            Repaint();
+        }
+
+        private static void DrawRowHighlight(Rect rect, float strength)
+        {
+            float alpha = Mathf.Clamp01(strength);
+            EditorGUI.DrawRect(rect, new Color(1f, 0.78f, 0.16f, 0.22f * alpha));
+            EditorGUI.DrawRect(new Rect(rect.x, rect.y, 3f, rect.height), new Color(1f, 0.80f, 0.18f, 0.95f * alpha));
         }
 
         private void DrawSection(string key, string title, bool editable, Action body)

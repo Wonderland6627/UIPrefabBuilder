@@ -57,7 +57,8 @@ namespace Indey.UIPrefabBuilder.UI
             return new Vector2(Math.Max(1, basic.designWidth), Math.Max(1, basic.designHeight));
         }
 
-        internal static void Draw(UIExecutionPlan plan, Func<string, Sprite> load, ISet<PlanHierarchyNode> hiddenNodes)
+        internal static void Draw(UIExecutionPlan plan, Func<string, Sprite> load, ISet<PlanHierarchyNode> hiddenNodes,
+            ISet<PlanHierarchyNode> highlightedNodes = null, float highlightStrength = 0f)
         {
             var size = Resolution(plan);
             GUILayout.Space(10);
@@ -67,7 +68,11 @@ namespace Indey.UIPrefabBuilder.UI
             if (Event.current.type != EventType.Repaint || area.width <= 12 || area.height <= 12) return;
             EditorGUI.DrawRect(area, new Color(.12f, .12f, .12f));
             float scale = Mathf.Min((area.width - 12) / size.x, (area.height - 12) / size.y);
-            var screen = new Rect(area.center - size * (scale * .5f), size * scale);
+            float ppp = Mathf.Max(1f, EditorGUIUtility.pixelsPerPoint);
+            var origin = area.center - size * (scale * .5f);
+            origin.x = Mathf.Round(origin.x * ppp) / ppp;
+            origin.y = Mathf.Round(origin.y * ppp) / ppp;
+            var screen = new Rect(origin, size * scale);
             EditorGUI.DrawRect(screen, new Color(.4f, .42f, .45f));
             GUI.BeginGroup(screen);
             try
@@ -77,14 +82,81 @@ namespace Indey.UIPrefabBuilder.UI
                     alignment = TextAnchor.MiddleCenter, wordWrap = true, clipping = TextClipping.Clip,
                     padding = new RectOffset(), richText = false
                 };
-                foreach (var item in Layout(plan, size, hiddenNodes))
+                var items = Layout(plan, size, hiddenNodes);
+                foreach (var item in items)
                 {
                     var rect = new Rect(item.rect.position * scale, item.rect.size * scale);
                     if (rect.width <= 0 || rect.height <= 0) continue;
                     DrawNode(plan, item.node, rect, scale, label, load);
                 }
+                if (highlightedNodes != null && highlightedNodes.Count > 0 && highlightStrength > 0f)
+                    DrawHighlights(plan, size, screen.size, scale, items, highlightedNodes, highlightStrength);
             }
             finally { GUI.EndGroup(); }
+        }
+
+        private static void DrawHighlights(UIExecutionPlan plan, Vector2 canvasSize, Vector2 screenSize, float scale,
+            List<(PlanHierarchyNode node, Rect rect)> visibleItems, ISet<PlanHierarchyNode> highlightedNodes, float strength)
+        {
+            var drawn = new HashSet<PlanHierarchyNode>();
+            foreach (var item in visibleItems)
+            {
+                if (!highlightedNodes.Contains(item.node)) continue;
+                var rect = new Rect(item.rect.position * scale, item.rect.size * scale);
+                DrawHighlightBox(rect, screenSize, item.node.name, false, strength);
+                drawn.Add(item.node);
+            }
+            if (drawn.Count >= highlightedNodes.Count) return;
+
+            // Also reveal hidden nodes if the user explicitly locates one.
+            foreach (var item in Layout(plan, canvasSize, null))
+            {
+                if (!highlightedNodes.Contains(item.node) || drawn.Contains(item.node)) continue;
+                var rect = new Rect(item.rect.position * scale, item.rect.size * scale);
+                DrawHighlightBox(rect, screenSize, item.node.name, true, strength);
+            }
+        }
+
+        private static void DrawHighlightBox(Rect rect, Vector2 screenSize, string nodeName, bool hidden, float strength)
+        {
+            float alpha = Mathf.Clamp01(strength);
+            var fill = new Color(1f, 0.78f, 0.16f, 0.28f * alpha);
+            var border = new Color(1f, 0.80f, 0.18f, 0.98f * alpha);
+            var outline = new Color(0.08f, 0.08f, 0.08f, 0.85f * alpha);
+
+            if (rect.width > 0f && rect.height > 0f)
+                EditorGUI.DrawRect(rect, fill);
+
+            var box = new Rect(rect.x - 2f, rect.y - 2f, Mathf.Max(rect.width + 4f, 10f), Mathf.Max(rect.height + 4f, 10f));
+            DrawRectBorder(new Rect(box.x - 1f, box.y - 1f, box.width + 2f, box.height + 2f), 1f, outline);
+            DrawRectBorder(box, 2.5f, border);
+
+            if (string.IsNullOrEmpty(nodeName)) return;
+            var tagText = hidden ? nodeName + " (hidden)" : nodeName;
+            var tagStyle = new GUIStyle(EditorStyles.miniBoldLabel)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                padding = new RectOffset(5, 5, 1, 1),
+                richText = false
+            };
+            tagStyle.normal.textColor = new Color(1f, 0.95f, 0.72f, alpha);
+            var tagSize = tagStyle.CalcSize(new GUIContent(tagText));
+            float tagX = Mathf.Clamp(box.center.x - tagSize.x * 0.5f, 2f, Mathf.Max(2f, screenSize.x - tagSize.x - 2f));
+            float tagY = box.y - tagSize.y - 3f;
+            if (tagY < 2f) tagY = Mathf.Min(box.yMax + 3f, Mathf.Max(2f, screenSize.y - tagSize.y - 2f));
+            var tagRect = new Rect(tagX, tagY, tagSize.x, tagSize.y);
+            EditorGUI.DrawRect(tagRect, new Color(0.08f, 0.08f, 0.1f, 0.88f * alpha));
+            DrawRectBorder(tagRect, 1f, new Color(1f, 0.80f, 0.18f, 0.75f * alpha));
+            GUI.Label(tagRect, tagText, tagStyle);
+        }
+
+        private static void DrawRectBorder(Rect r, float thickness, Color color)
+        {
+            if (r.width <= 0f || r.height <= 0f) return;
+            EditorGUI.DrawRect(new Rect(r.x, r.y, r.width, thickness), color);
+            EditorGUI.DrawRect(new Rect(r.x, r.yMax - thickness, r.width, thickness), color);
+            EditorGUI.DrawRect(new Rect(r.x, r.y + thickness, thickness, Mathf.Max(0f, r.height - thickness * 2f)), color);
+            EditorGUI.DrawRect(new Rect(r.xMax - thickness, r.y + thickness, thickness, Mathf.Max(0f, r.height - thickness * 2f)), color);
         }
 
         internal static List<(PlanHierarchyNode node, Rect rect)> Layout(UIExecutionPlan plan, Vector2 size,
@@ -181,6 +253,8 @@ namespace Indey.UIPrefabBuilder.UI
             GUI.color = tint;
             try
             {
+                float ppp = Mathf.Max(1f, EditorGUIUtility.pixelsPerPoint);
+                float Snap(float val) => Mathf.Round(val * ppp) / ppp;
                 var uv = DataUtility.GetOuterUV(sprite);
                 float pixelScale = scale * 100f / Mathf.Max(1, sprite.pixelsPerUnit);
                 if (string.Equals(binding.imageType, "Tiled", StringComparison.OrdinalIgnoreCase))
@@ -192,9 +266,12 @@ namespace Indey.UIPrefabBuilder.UI
                     for (int row = 0; row < Mathf.CeilToInt(rect.height / tile.y); row++)
                     for (int col = 0; col < Mathf.CeilToInt(rect.width / tile.x); col++)
                     {
-                        float left = rect.x + col * tile.x;
-                        float top = rect.y + row * tile.y;
-                        var dst = new Rect(left, top, Mathf.Min(tile.x, rect.xMax - left), Mathf.Min(tile.y, rect.yMax - top));
+                        float left = col == 0 ? rect.x : Snap(rect.x + col * tile.x);
+                        float top = row == 0 ? rect.y : Snap(rect.y + row * tile.y);
+                        float right = Mathf.Min(rect.xMax, Snap(rect.x + (col + 1) * tile.x));
+                        float bottom = Mathf.Min(rect.yMax, Snap(rect.y + (row + 1) * tile.y));
+                        var dst = Rect.MinMaxRect(left, top, right, bottom);
+                        if (dst.width <= 0 || dst.height <= 0) continue;
                         var src = Rect.MinMaxRect(uv.x, Mathf.Lerp(uv.w, uv.y, dst.height / tile.y),
                             Mathf.Lerp(uv.x, uv.z, dst.width / tile.x), uv.w);
                         GUI.DrawTextureWithTexCoords(dst, sprite.texture, src);
@@ -210,8 +287,13 @@ namespace Indey.UIPrefabBuilder.UI
                 var b = sprite.border * pixelScale;
                 float sx = Mathf.Min(1, rect.width / Mathf.Max(.001f, b.x + b.z));
                 float sy = Mathf.Min(1, rect.height / Mathf.Max(.001f, b.y + b.w));
-                var x = new Vector4(rect.x, rect.x + b.x * sx, rect.xMax - b.z * sx, rect.xMax);
-                var y = new Vector4(rect.y, rect.y + b.w * sy, rect.yMax - b.y * sy, rect.yMax);
+                // Align interior slice seams to device pixels so adjacent IMGUI quads never leave 1px sub-pixel gaps.
+                float x1 = Mathf.Clamp(Snap(rect.x + b.x * sx), rect.x, rect.xMax);
+                float x2 = Mathf.Clamp(Snap(rect.xMax - b.z * sx), x1, rect.xMax);
+                float y1 = Mathf.Clamp(Snap(rect.y + b.w * sy), rect.y, rect.yMax);
+                float y2 = Mathf.Clamp(Snap(rect.yMax - b.y * sy), y1, rect.yMax);
+                var x = new Vector4(rect.x, x1, x2, rect.xMax);
+                var y = new Vector4(rect.y, y1, y2, rect.yMax);
                 var u = new Vector4(uv.x, inner.x, inner.z, uv.z);
                 var v = new Vector4(uv.w, inner.w, inner.y, uv.y);
                 for (int row = 0; row < 3; row++)

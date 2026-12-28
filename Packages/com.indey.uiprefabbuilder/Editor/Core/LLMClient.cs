@@ -45,6 +45,9 @@ namespace Indey.UIPrefabBuilder.Core
         private string _cachedApiKey;
         private string _capabilitySignature;
         private bool _reasoningSuppressed;
+        private bool _forceReasoningEffortNone;
+        private bool _responsesSummarySuppressed;
+        private bool _responsesReasoningOmitted;
         private bool _usageSuppressed;
         private string _outlineTaskId;
         private int _outlinedMessages;
@@ -98,50 +101,66 @@ namespace Indey.UIPrefabBuilder.Core
                     const string ProbePngBase64 =
                         "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKElEQVR4nO3NsQ0AAAzCMP5/un0CNkuZ41wybXsHAAAAAAAAAAAAxR4yw/wuPL6QkAAAAABJRU5ErkJggg==";
 
-                    var messages = new JArray
+                    const string ProbePrompt =
+                        "Is there an image attached to this message? Answer with a single word: YES or NO. No explanation.";
+                    var useResponses = ReasoningRequestAdapter.UseResponsesApi(baseUrl, modelName);
+                    JObject bodyObj;
+                    string url;
+                    if (useResponses)
                     {
-                        new JObject
+                        bodyObj = OpenAIResponsesAdapter.BuildProbeBody(
+                            modelName, ProbePrompt, "data:image/png;base64," + ProbePngBase64, temperature);
+                        url = OpenAIResponsesAdapter.NormalizeUrl(baseUrl);
+                    }
+                    else
+                    {
+                        var messages = new JArray
                         {
-                            ["role"] = "user",
-                            ["content"] = new JArray
+                            new JObject
                             {
-                                new JObject
+                                ["role"] = "user",
+                                ["content"] = new JArray
                                 {
-                                    ["type"] = "text",
-                                    ["text"] = "Is there an image attached to this message? Answer with a single word: YES or NO. No explanation."
-                                },
-                                new JObject
-                                {
-                                    ["type"] = "image_url",
-                                    ["image_url"] = new JObject
+                                    new JObject
                                     {
-                                        ["url"] = "data:image/png;base64," + ProbePngBase64,
-                                        ["detail"] = "low"
+                                        ["type"] = "text",
+                                        ["text"] = ProbePrompt
+                                    },
+                                    new JObject
+                                    {
+                                        ["type"] = "image_url",
+                                        ["image_url"] = new JObject
+                                        {
+                                            ["url"] = "data:image/png;base64," + ProbePngBase64,
+                                            ["detail"] = "low"
+                                        }
                                     }
                                 }
                             }
-                        }
-                    };
+                        };
 
-                    // Budget must cover reasoning tokens: thinking models (Gemini, o-series, ...)
-                    // spend the allowance internally and would otherwise return a truncated answer.
-                    var bodyObj = new JObject
-                    {
-                        ["model"] = modelName,
-                        ["stream"] = false,
-                        ["messages"] = messages,
-                        ["max_tokens"] = 2048
-                    };
-                    if (temperature >= 0)
-                        bodyObj["temperature"] = 0;
-
-                    var url = NormalizeUrl(baseUrl);
+                        // Budget must cover reasoning tokens: thinking models (Gemini, o-series, ...)
+                        // spend the allowance internally and would otherwise return a truncated answer.
+                        bodyObj = new JObject
+                        {
+                            ["model"] = modelName,
+                            ["stream"] = false,
+                            ["messages"] = messages,
+                            ["max_tokens"] = 2048
+                        };
+                        if (temperature >= 0)
+                            bodyObj["temperature"] = 0;
+                        url = NormalizeUrl(baseUrl);
+                    }
                     using var req = new HttpRequestMessage(HttpMethod.Post, url);
                     req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + apiKey);
                     req.Content = new StringContent(bodyObj.ToString(Newtonsoft.Json.Formatting.None), Encoding.UTF8, "application/json");
 
                     using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    timeoutCts.CancelAfter(TimeSpan.FromSeconds(Math.Min(30, Math.Max(10, requestTimeoutSeconds))));
+                    var probeTimeout = useResponses
+                        ? Math.Min(90, Math.Max(30, requestTimeoutSeconds))
+                        : Math.Min(30, Math.Max(10, requestTimeoutSeconds));
+                    timeoutCts.CancelAfter(TimeSpan.FromSeconds(probeTimeout));
 
                     HttpResponseMessage resp;
                     try
@@ -171,9 +190,14 @@ namespace Indey.UIPrefabBuilder.Core
                             return;
                         }
 
-                        var parsed = ParseNonStreamResponse(errBody);
+                        var parsed = useResponses
+                            ? OpenAIResponsesAdapter.ParseNonStreamResponse(errBody)
+                            : ParseNonStreamResponse(errBody);
                         var content = parsed.Content ?? "";
-                        var verdict = ClassifyProbeContent(content, ReadFinishReason(errBody));
+                        var finishReason = useResponses
+                            ? OpenAIResponsesAdapter.ReadFinishReason(errBody)
+                            : ReadFinishReason(errBody);
+                        var verdict = ClassifyProbeContent(content, finishReason);
                         MainThreadDispatcher.Enqueue(() => onComplete?.Invoke(verdict));
                     }
                 }
@@ -373,33 +397,48 @@ namespace Indey.UIPrefabBuilder.Core
                     if (string.IsNullOrEmpty(apiKey))
                         throw new InvalidOperationException("API Key not configured. Open Settings to set it.");
 
-                    var messages = new JArray
+                    var useResponses = ReasoningRequestAdapter.UseResponsesApi(baseUrl, modelName);
+                    JObject bodyObj;
+                    string url;
+                    if (useResponses)
                     {
-                        new JObject { ["role"] = "system", ["content"] = systemPrompt ?? "" },
-                        new JObject { ["role"] = "user", ["content"] = userPrompt ?? "" }
-                    };
-                    var bodyObj = new JObject
+                        bodyObj = OpenAIResponsesAdapter.BuildTextBody(modelName, systemPrompt, userPrompt);
+                        url = OpenAIResponsesAdapter.NormalizeUrl(baseUrl);
+                    }
+                    else
                     {
-                        ["model"] = modelName,
-                        ["stream"] = false,
-                        ["max_tokens"] = 512,
-                        ["messages"] = messages
-                    };
-
-                    var url = NormalizeUrl(baseUrl);
-                    using var req = new HttpRequestMessage(HttpMethod.Post, url);
-                    req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + apiKey);
-                    req.Content = new StringContent(bodyObj.ToString(Newtonsoft.Json.Formatting.None), Encoding.UTF8, "application/json");
+                        var messages = new JArray
+                        {
+                            new JObject { ["role"] = "system", ["content"] = systemPrompt ?? "" },
+                            new JObject { ["role"] = "user", ["content"] = userPrompt ?? "" }
+                        };
+                        bodyObj = new JObject
+                        {
+                            ["model"] = modelName,
+                            ["stream"] = false,
+                            ["max_tokens"] = 512,
+                            ["messages"] = messages
+                        };
+                        url = NormalizeUrl(baseUrl);
+                    }
 
                     using var timeoutCts = new CancellationTokenSource();
                     timeoutCts.CancelAfter(TimeSpan.FromSeconds(Math.Max(15, Math.Min(45, requestTimeoutSeconds))));
 
-                    using var resp = await _http.SendAsync(req, timeoutCts.Token);
-                    var body = await resp.Content.ReadAsStringAsync();
-                    if (!resp.IsSuccessStatusCode)
-                        throw new InvalidOperationException($"HTTP {(int)resp.StatusCode}: {Truncate(body, 300)}");
+                    var posted = await PostJsonAsync(url, apiKey, bodyObj, timeoutCts.Token);
+                    if (useResponses && posted.StatusCode == 400
+                        && ReasoningRequestAdapter.IsUnsupportedReasoningField(posted.Text))
+                    {
+                        bodyObj.Remove("reasoning");
+                        posted = await PostJsonAsync(url, apiKey, bodyObj, timeoutCts.Token);
+                    }
+                    if (posted.StatusCode < 200 || posted.StatusCode >= 300)
+                        throw new InvalidOperationException($"HTTP {posted.StatusCode}: {Truncate(posted.Text, 300)}");
 
-                    var content = StripThinkingTags(ParseNonStreamResponse(body).Content);
+                    var parsed = useResponses
+                        ? OpenAIResponsesAdapter.ParseNonStreamResponse(posted.Text)
+                        : ParseNonStreamResponse(posted.Text);
+                    var content = StripThinkingTags(parsed.Content);
                     if (string.IsNullOrWhiteSpace(content))
                         throw new InvalidOperationException("模型没有返回标题文本。");
 
@@ -461,6 +500,9 @@ namespace Indey.UIPrefabBuilder.Core
                     {
                         _capabilitySignature = signature;
                         _reasoningSuppressed = false;
+                        _forceReasoningEffortNone = false;
+                        _responsesSummarySuppressed = false;
+                        _responsesReasoningOmitted = false;
                         _usageSuppressed = false;
                     }
 
@@ -469,10 +511,11 @@ namespace Indey.UIPrefabBuilder.Core
                     if (rejection != null)
                         throw new InvalidOperationException(rejection);
 
-                    var request = BuildRequestBody(messages, tools, reasoningEnabled && !_reasoningSuppressed, !_usageSuppressed);
+                    var useResponses = ReasoningRequestAdapter.UseResponsesApi(baseUrl, model);
+                    var request = BuildActiveRequest(messages, tools, useResponses, reasoningEnabled);
                     var body = request.ToString(Formatting.None);
                     LogRequestOutline(taskId, stepId, request);
-                    var url = NormalizeUrl(baseUrl);
+                    var url = useResponses ? OpenAIResponsesAdapter.NormalizeUrl(baseUrl) : NormalizeUrl(baseUrl);
 
                     var maxRetries = _settings.MaxRetryCount > 0 ? _settings.MaxRetryCount : 3;
                     const int maxTimeoutAttempts = 2;
@@ -501,13 +544,11 @@ namespace Indey.UIPrefabBuilder.Core
                                 var errBody = await resp.Content.ReadAsStringAsync();
                                 var statusCode = (int)resp.StatusCode;
 
-                                if (statusCode == 400 && reasoningEnabled && !_reasoningSuppressed
-                                    && ReasoningRequestAdapter.IsUnsupportedReasoningField(errBody))
+                                if (statusCode == 400 && TryApplyReasoningFallback(errBody, useResponses, reasoningEnabled))
                                 {
-                                    _reasoningSuppressed = true;
-                                    request = BuildRequestBody(messages, tools, false, !_usageSuppressed);
+                                    request = BuildActiveRequest(messages, tools, useResponses, reasoningEnabled);
                                     body = request.ToString(Formatting.None);
-                                    ConsoleLogger.Warning("[Reasoning] Endpoint rejected the reasoning fields. This session continues without them. " + TrimError(errBody));
+                                    ConsoleLogger.Warning("[Reasoning] Endpoint rejected the reasoning fields. Retrying with a compatible request. " + TrimError(errBody));
                                     ConsoleLogger.LogAudit("reasoning_fallback", taskId, stepId, null, null, TrimError(errBody));
                                     resp.Dispose();
                                     attempt--;
@@ -518,7 +559,7 @@ namespace Indey.UIPrefabBuilder.Core
                                     && ReasoningRequestAdapter.IsUnsupportedUsageField(errBody))
                                 {
                                     _usageSuppressed = true;
-                                    request = BuildRequestBody(messages, tools, reasoningEnabled && !_reasoningSuppressed, false);
+                                    request = BuildActiveRequest(messages, tools, useResponses, reasoningEnabled);
                                     body = request.ToString(Formatting.None);
                                     ConsoleLogger.Warning("[Audit] Endpoint rejected stream usage. Token counts will be omitted. " + TrimError(errBody));
                                     resp.Dispose();
@@ -539,9 +580,15 @@ namespace Indey.UIPrefabBuilder.Core
                             var contentType = resp.Content.Headers.ContentType?.MediaType ?? "";
                             var budget = TimeSpan.FromSeconds(Math.Max(15, _settings.RequestTimeoutSeconds));
                             if (contentType.Contains("text/event-stream"))
-                                result = await ReadSSEWithTools(resp, onToken, onThinkingToken, ct, budget);
+                            {
+                                result = useResponses
+                                    ? await OpenAIResponsesAdapter.ReadResponsesSSE(resp, onToken, onThinkingToken, ct, budget)
+                                    : await ReadSSEWithTools(resp, onToken, onThinkingToken, ct, budget);
+                            }
                             else
-                                result = await ReadBodyWithin(resp, ct, budget);
+                            {
+                                result = await ReadBodyWithin(resp, ct, budget, useResponses);
+                            }
 
                             result.Provider = ReasoningRequestAdapter.Detect(baseUrl, model).ToString();
                             lastEx = null;
@@ -616,7 +663,70 @@ namespace Indey.UIPrefabBuilder.Core
 
         #endregion
 
-        private JObject BuildRequestBody(IReadOnlyList<ChatMessage> messages, JArray tools, bool reasoningEnabled, bool includeUsage)
+        private JObject BuildActiveRequest(IReadOnlyList<ChatMessage> messages, JArray tools, bool useResponses, bool reasoningEnabled)
+        {
+            if (useResponses)
+            {
+                return OpenAIResponsesAdapter.BuildRequestBody(
+                    _settings.ModelName,
+                    messages,
+                    tools,
+                    true,
+                    reasoningEnabled && !_reasoningSuppressed,
+                    reasoningEnabled && !_reasoningSuppressed && !_responsesSummarySuppressed,
+                    _responsesReasoningOmitted,
+                    _settings.Temperature);
+            }
+
+            return BuildRequestBody(
+                messages,
+                tools,
+                reasoningEnabled && !_reasoningSuppressed,
+                !_usageSuppressed,
+                _forceReasoningEffortNone);
+        }
+
+        private bool TryApplyReasoningFallback(string errBody, bool useResponses, bool reasoningEnabled)
+        {
+            if (!ReasoningRequestAdapter.IsUnsupportedReasoningField(errBody)
+                && !ReasoningRequestAdapter.RequiresReasoningEffortNone(errBody))
+                return false;
+
+            if (useResponses)
+            {
+                if (reasoningEnabled && !_reasoningSuppressed && !_responsesSummarySuppressed)
+                {
+                    _responsesSummarySuppressed = true;
+                    return true;
+                }
+
+                if (!_responsesReasoningOmitted)
+                {
+                    _responsesReasoningOmitted = true;
+                    _reasoningSuppressed = true;
+                    return true;
+                }
+
+                return false;
+            }
+
+            if (!_forceReasoningEffortNone && ReasoningRequestAdapter.RequiresReasoningEffortNone(errBody))
+            {
+                _forceReasoningEffortNone = true;
+                _reasoningSuppressed = true;
+                return true;
+            }
+
+            if (reasoningEnabled && !_reasoningSuppressed)
+            {
+                _reasoningSuppressed = true;
+                return true;
+            }
+
+            return false;
+        }
+
+        private JObject BuildRequestBody(IReadOnlyList<ChatMessage> messages, JArray tools, bool reasoningEnabled, bool includeUsage, bool forceReasoningEffortNone = false)
         {
             var provider = ReasoningRequestAdapter.Detect(_settings.BaseUrl, _settings.ModelName);
             var echoReasoning = reasoningEnabled && ReasoningRequestAdapter.EchoReasoningContent(provider);
@@ -696,6 +806,9 @@ namespace Indey.UIPrefabBuilder.Core
 
             ReasoningRequestAdapter.Apply(obj, _settings.BaseUrl, _settings.ModelName, reasoningEnabled);
 
+            if (forceReasoningEffortNone)
+                obj["reasoning_effort"] = "none";
+
             if (_settings.Temperature >= 0)
                 obj["temperature"] = _settings.Temperature;
 
@@ -714,7 +827,7 @@ namespace Indey.UIPrefabBuilder.Core
                 _outlinedMessages = 0;
             }
 
-            var messages = request?["messages"] as JArray;
+            var messages = request?["messages"] as JArray ?? request?["input"] as JArray;
             int count = messages?.Count ?? 0;
             int from = Math.Min(_outlinedMessages, count);
             var tools = request?["tools"] as JArray;
@@ -749,6 +862,9 @@ namespace Indey.UIPrefabBuilder.Core
             if (request["extra_body"] != null) parts.Add("extra_body=" + request["extra_body"].ToString(Formatting.None));
             if (request["thinking"] != null) parts.Add("thinking=" + request["thinking"].ToString(Formatting.None));
             if (request["reasoning_effort"] != null) parts.Add("reasoning_effort=" + request["reasoning_effort"]);
+            if (request["reasoning"] != null) parts.Add("reasoning=" + request["reasoning"].ToString(Formatting.None));
+            if (request["enable_thinking"] != null) parts.Add("enable_thinking=" + request["enable_thinking"]);
+            if (request["instructions"] != null) parts.Add("instructions=" + request["instructions"].ToString().Length + "c");
             return string.Join(" ", parts);
         }
 
@@ -763,18 +879,27 @@ namespace Indey.UIPrefabBuilder.Core
                 foreach (var part in parts)
                 {
                     var type = part?["type"]?.ToString();
-                    if (type == "text") textChars += part["text"]?.ToString().Length ?? 0;
-                    else if (type == "image_url") images++;
+                    if (type == "text" || type == "input_text" || type == "output_text")
+                        textChars += part["text"]?.ToString().Length ?? 0;
+                    else if (type == "image_url" || type == "input_image")
+                        images++;
                 }
             }
             else if (content != null && content.Type == JTokenType.String)
             {
                 textChars = content.ToString().Length;
             }
+            else if (message["output"] != null)
+            {
+                textChars = message["output"].ToString().Length;
+            }
 
-            var line = "[" + index + "] " + message["role"] + " content=" + textChars + "c";
-            var toolCallId = message["tool_call_id"]?.ToString();
+            var itemType = message["type"]?.ToString();
+            var line = "[" + index + "] " + (message["role"] ?? itemType ?? "?") + " content=" + textChars + "c";
+            if (!string.IsNullOrEmpty(itemType) && message["role"] == null) line += " type=" + itemType;
+            var toolCallId = message["tool_call_id"]?.ToString() ?? message["call_id"]?.ToString();
             if (!string.IsNullOrEmpty(toolCallId)) line += " tool=" + toolCallId;
+            if (message["name"] != null) line += " name=" + message["name"];
             if (images > 0) line += " images=" + images;
             var calls = message["tool_calls"] as JArray;
             if (calls != null && calls.Count > 0)
@@ -819,7 +944,7 @@ namespace Indey.UIPrefabBuilder.Core
             return contentArr;
         }
 
-        private static async Task<LLMResponse> ReadBodyWithin(HttpResponseMessage resp, CancellationToken ct, TimeSpan budget)
+        private static async Task<LLMResponse> ReadBodyWithin(HttpResponseMessage resp, CancellationToken ct, TimeSpan budget, bool useResponses = false)
         {
             var read = resp.Content.ReadAsStringAsync();
             var finished = await Task.WhenAny(read, Task.Delay(budget, ct));
@@ -830,7 +955,29 @@ namespace Indey.UIPrefabBuilder.Core
                 ObserveAbandoned(read);
                 throw new TimeoutException($"Model response exceeded {budget.TotalSeconds:0}s.");
             }
-            return ParseNonStreamResponse(await read);
+            var json = await read;
+            return useResponses
+                ? OpenAIResponsesAdapter.ParseNonStreamResponse(json)
+                : ParseNonStreamResponse(json);
+        }
+
+        private async Task<JsonPostResult> PostJsonAsync(string url, string apiKey, JObject bodyObj, CancellationToken ct)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, url);
+            req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + apiKey);
+            req.Content = new StringContent(bodyObj.ToString(Formatting.None), Encoding.UTF8, "application/json");
+            using var resp = await _http.SendAsync(req, ct);
+            return new JsonPostResult
+            {
+                StatusCode = (int)resp.StatusCode,
+                Text = await resp.Content.ReadAsStringAsync()
+            };
+        }
+
+        struct JsonPostResult
+        {
+            public int StatusCode;
+            public string Text;
         }
 
         private static async Task<LLMResponse> ReadSSEWithTools(

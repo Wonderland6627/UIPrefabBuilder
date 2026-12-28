@@ -8,10 +8,10 @@ namespace Indey.UIPrefabBuilder.Core
     {
         Unknown,
         Gemini,
-        Anthropic,
         OpenAI,
         DeepSeek,
-        Xai
+        Xai,
+        Qwen
     }
 
     /// <summary>
@@ -20,20 +20,18 @@ namespace Indey.UIPrefabBuilder.Core
     /// </summary>
     public static class ReasoningRequestAdapter
     {
-        const int LegacyClaudeBudgetTokens = 8192;
-
         public static ReasoningProviderKind Detect(string baseUrl, string model)
         {
             var m = model ?? "";
             var u = baseUrl ?? "";
             if (Contains(m, "gemini") || Contains(u, "generativelanguage.googleapis.com"))
                 return ReasoningProviderKind.Gemini;
-            if (Contains(m, "claude") || Contains(u, "api.anthropic.com"))
-                return ReasoningProviderKind.Anthropic;
             if (Contains(m, "deepseek") || Contains(u, "api.deepseek.com"))
                 return ReasoningProviderKind.DeepSeek;
             if (Contains(m, "grok") || Contains(u, "api.x.ai"))
                 return ReasoningProviderKind.Xai;
+            if (Contains(m, "qwen") || Contains(u, "dashscope"))
+                return ReasoningProviderKind.Qwen;
             if (Contains(u, "api.openai.com") || StartsOpenAIModel(m))
                 return ReasoningProviderKind.OpenAI;
             return ReasoningProviderKind.Unknown;
@@ -41,16 +39,16 @@ namespace Indey.UIPrefabBuilder.Core
 
         /// <summary>
         /// Returns a user-facing reason when this client cannot safely enable reasoning, otherwise null.
+        /// OpenAI models that need /v1/responses are routed there by <see cref="UseResponsesApi"/>.
         /// </summary>
         public static string RejectionReason(string baseUrl, string model, bool enabled, bool hasTools)
         {
-            if (!enabled) return null;
-            if (Contains(baseUrl, "api.anthropic.com"))
-                return "深度思考无法在 Anthropic 官方 Messages API 上启用：当前客户端只发送 Chat Completions 请求。请改用兼容该接口的网关。";
-            if (!hasTools) return null;
-            if (!Contains(baseUrl, "api.openai.com")) return null;
-            if (!RequiresResponsesApi(model)) return null;
-            return "该 OpenAI 模型在 Chat Completions 上不能同时使用工具和深度思考。请更换支持该组合的端点，或关闭深度思考。";
+            return null;
+        }
+
+        public static bool UseResponsesApi(string baseUrl, string model)
+        {
+            return RequiresResponsesApi(model);
         }
 
         public static void Apply(JObject body, string baseUrl, string model, bool enabled)
@@ -70,13 +68,11 @@ namespace Indey.UIPrefabBuilder.Core
                         }
                     };
                     break;
-                case ReasoningProviderKind.Anthropic:
-                    body["thinking"] = IsLegacyClaude(model)
-                        ? new JObject { ["type"] = "enabled", ["budget_tokens"] = LegacyClaudeBudgetTokens }
-                        : new JObject { ["type"] = "adaptive" };
-                    break;
                 case ReasoningProviderKind.DeepSeek:
                     body["thinking"] = new JObject { ["type"] = "enabled" };
+                    break;
+                case ReasoningProviderKind.Qwen:
+                    body["enable_thinking"] = true;
                     break;
                 case ReasoningProviderKind.OpenAI:
                 case ReasoningProviderKind.Xai:
@@ -94,10 +90,21 @@ namespace Indey.UIPrefabBuilder.Core
                 || text.Contains("extra_body")
                 || text.Contains("budget_tokens")
                 || text.Contains("reasoning_effort")
+                || text.Contains("enable_thinking")
+                || text.Contains("reasoning.summary")
+                || text.Contains("\"reasoning\"")
                 || text.Contains("\"thinking\"")
                 || text.Contains("thinking.type")
                 || (text.Contains("adaptive") && text.Contains("not supported"))
-                || (text.Contains("enabled") && text.Contains("not supported") && text.Contains("thinking"));
+                || (text.Contains("enabled") && text.Contains("not supported") && text.Contains("thinking"))
+                || (text.Contains("summary") && text.Contains("reasoning") && (text.Contains("not supported") || text.Contains("unknown") || text.Contains("invalid")));
+        }
+
+        public static bool RequiresReasoningEffortNone(string errorBody)
+        {
+            if (string.IsNullOrEmpty(errorBody)) return false;
+            var text = errorBody.ToLowerInvariant();
+            return text.Contains("reasoning_effort") && text.Contains("none");
         }
 
         public static bool IsUnsupportedUsageField(string errorBody)
@@ -113,14 +120,8 @@ namespace Indey.UIPrefabBuilder.Core
                 || kind == ReasoningProviderKind.Xai
                 || kind == ReasoningProviderKind.Gemini
                 || kind == ReasoningProviderKind.OpenAI
+                || kind == ReasoningProviderKind.Qwen
                 || kind == ReasoningProviderKind.Unknown;
-        }
-
-        static bool IsLegacyClaude(string model)
-        {
-            var m = (model ?? "").ToLowerInvariant();
-            if (!m.Contains("claude")) return false;
-            return !Regex.IsMatch(m, @"claude-(opus|sonnet|haiku|fable|mythos)-([5-9]|4[.-][7-9])");
         }
 
         static bool RequiresResponsesApi(string model)

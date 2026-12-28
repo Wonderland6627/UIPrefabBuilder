@@ -107,9 +107,7 @@ namespace Indey.UIPrefabBuilder.Core
                 return 1000000;
             if (name.IndexOf("gemini", StringComparison.Ordinal) >= 0)
                 return 1000000;
-            if (name.IndexOf("claude", StringComparison.Ordinal) >= 0)
-                return 200000;
-            if (ContainsAny(name, "gpt-4.1", "gpt-4o", "gpt-4-turbo", "gpt-4-1106", "gpt-4-0125", "o1", "o3", "o4", "gpt-5"))
+            if (ContainsAny(name, "gpt-4.1", "gpt-4o", "gpt-4-turbo", "gpt-4-1106", "gpt-4-0125", "o1", "o3", "o4", "gpt-5", "gpt-6"))
                 return 128000;
             if (name.IndexOf("gpt-4", StringComparison.Ordinal) >= 0)
                 return 8192;

@@ -211,8 +211,8 @@ namespace Indey.UIPrefabBuilder.UI
 
             GUILayout.Space(BuilderStyles.SubGap);
             GUILayout.Label("Thinking", BuilderStyles.SectionLabel);
-            settings.EnableReasoning = EditorGUILayout.Toggle("启用深度思考", settings.EnableReasoning);
-            EditorGUILayout.HelpBox("开启后使用该模型自己的默认思考方式，并记录接口返回的思考摘要。Gemini 等模型本身会思考，此开关负责把摘要要回来。", MessageType.None);
+            settings.EnableReasoning = EditorGUILayout.Toggle("Enable Deep Thinking", settings.EnableReasoning);
+            EditorGUILayout.HelpBox("When enabled, the model uses its own default thinking mode and the client records any returned thinking summary. Applies to multimodal models that support thinking, including OpenAI, Gemini, DeepSeek, Grok, and Qwen.", MessageType.None);
 
             GUILayout.Space(BuilderStyles.SubGap);
             GUILayout.Label("Vision", BuilderStyles.SectionLabel);

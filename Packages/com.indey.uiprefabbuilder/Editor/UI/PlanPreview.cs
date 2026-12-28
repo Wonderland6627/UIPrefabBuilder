@@ -58,21 +58,37 @@ namespace Indey.UIPrefabBuilder.UI
         }
 
         internal static void Draw(UIExecutionPlan plan, Func<string, Sprite> load, ISet<PlanHierarchyNode> hiddenNodes,
-            ISet<PlanHierarchyNode> highlightedNodes = null, float highlightStrength = 0f)
+            ISet<PlanHierarchyNode> highlightedNodes = null, float highlightStrength = 0f,
+            Action<PlanHierarchyNode> onNodeClicked = null)
         {
             var size = Resolution(plan);
             GUILayout.Space(10);
             GUILayout.Label($"Preview   ·   {size.x:0} × {size.y:0}", EditorStyles.boldLabel);
-            GUILayout.Label("Approximate layout · Prefab internals and layout components are not simulated.", EditorStyles.wordWrappedMiniLabel);
+            GUILayout.Label("Approximate layout · Click to locate node or sprite card.", EditorStyles.wordWrappedMiniLabel);
             var area = GUILayoutUtility.GetRect(1, 1, GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true));
-            if (Event.current.type != EventType.Repaint || area.width <= 12 || area.height <= 12) return;
-            EditorGUI.DrawRect(area, new Color(.12f, .12f, .12f));
+            if (area.width <= 12 || area.height <= 12) return;
             float scale = Mathf.Min((area.width - 12) / size.x, (area.height - 12) / size.y);
             float ppp = Mathf.Max(1f, EditorGUIUtility.pixelsPerPoint);
             var origin = area.center - size * (scale * .5f);
             origin.x = Mathf.Round(origin.x * ppp) / ppp;
             origin.y = Mathf.Round(origin.y * ppp) / ppp;
             var screen = new Rect(origin, size * scale);
+
+            var ev = Event.current;
+            if (ev.type == EventType.MouseDown && ev.button == 0 && onNodeClicked != null && screen.Contains(ev.mousePosition))
+            {
+                var canvasPos = (ev.mousePosition - screen.position) / scale;
+                var hit = HitTest(plan, size, hiddenNodes, canvasPos);
+                if (hit != null)
+                {
+                    onNodeClicked(hit);
+                    ev.Use();
+                }
+                return;
+            }
+            if (ev.type != EventType.Repaint) return;
+
+            EditorGUI.DrawRect(area, new Color(.12f, .12f, .12f));
             EditorGUI.DrawRect(screen, new Color(.4f, .42f, .45f));
             GUI.BeginGroup(screen);
             try
@@ -93,6 +109,29 @@ namespace Indey.UIPrefabBuilder.UI
                     DrawHighlights(plan, size, screen.size, scale, items, highlightedNodes, highlightStrength);
             }
             finally { GUI.EndGroup(); }
+        }
+
+        private static PlanHierarchyNode HitTest(UIExecutionPlan plan, Vector2 canvasSize, ISet<PlanHierarchyNode> hiddenNodes, Vector2 canvasPos)
+        {
+            var items = Layout(plan, canvasSize, hiddenNodes);
+            PlanHierarchyNode fallback = null;
+            for (int i = items.Count - 1; i >= 0; i--)
+            {
+                var (node, rect) = items[i];
+                if (rect.width <= 0f || rect.height <= 0f || !rect.Contains(canvasPos)) continue;
+                if (IsVisualNode(plan, node)) return node;
+                if (fallback == null) fallback = node;
+            }
+            return fallback;
+        }
+
+        private static bool IsVisualNode(UIExecutionPlan plan, PlanHierarchyNode node)
+        {
+            if (node == null) return false;
+            if (!string.IsNullOrEmpty(node.text) || plan.BindingFor(node) != null) return true;
+            var type = (node.controlType ?? "").ToLowerInvariant();
+            return type.Contains("image") || type.Contains("button") || type == "panel"
+                || type.Contains("text") || type.Contains("tmp") || type.Contains("prefab");
         }
 
         private static void DrawHighlights(UIExecutionPlan plan, Vector2 canvasSize, Vector2 screenSize, float scale,

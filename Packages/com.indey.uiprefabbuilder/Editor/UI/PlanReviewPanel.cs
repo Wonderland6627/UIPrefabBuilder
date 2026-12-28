@@ -32,6 +32,7 @@ namespace Indey.UIPrefabBuilder.UI
         private double _highlightUntil;
         private bool _highlightTicking;
         private PlanHierarchyNode _pendingScrollNode;
+        private PlanSpriteBinding _pendingScrollBinding;
         private readonly HashSet<PlanSpriteBinding> _missing = new HashSet<PlanSpriteBinding>();
         private readonly Dictionary<string, bool> _fold = new Dictionary<string, bool>();
         private readonly Dictionary<string, Sprite> _spriteCache = new Dictionary<string, Sprite>();
@@ -148,7 +149,7 @@ namespace Indey.UIPrefabBuilder.UI
             using (new GUILayout.AreaScope(new Rect(0, 0, editorWidth, body.height)))
                 DrawEditor(editable, editorWidth);
             using (new GUILayout.AreaScope(new Rect(divider.xMax, 0, previewWidth, body.height)))
-                PlanPreview.Draw(_draft, LoadSprite, _hiddenNodes, _highlightedNodes, HighlightStrength());
+                PlanPreview.Draw(_draft, LoadSprite, _hiddenNodes, _highlightedNodes, HighlightStrength(), LocateFromPreview);
         }
 
         private void HandleHistoryShortcuts()
@@ -353,9 +354,12 @@ namespace Indey.UIPrefabBuilder.UI
                 var prevContentColor = GUI.contentColor;
                 GUI.contentColor = new Color(0.68f, 0.68f, 0.68f, 1f);
                 bool locateClicked = BuilderStyles.IconButton("icon_locate", "Highlight in Preview", "Locate", width: 22f, fallbackWidth: 48f, style: _locateButtonStyle);
+                bool copyClicked = BuilderStyles.IconButton("icon_copy", "Copy node full path", "Copy", width: 22f, fallbackWidth: 44f, style: _locateButtonStyle);
                 GUI.contentColor = prevContentColor;
                 if (locateClicked)
                     HighlightNode(node);
+                if (copyClicked)
+                    CopyWithToast(BuildNodeFullPath(node), "node path");
                 if (isImage)
                 {
                     using (new EditorGUI.DisabledScope(!editable))
@@ -472,8 +476,17 @@ namespace Indey.UIPrefabBuilder.UI
                 var nodes = FindNodesForBinding(bind);
                 var node = nodes.Count > 0 ? nodes[0] : null;
                 var cardRect = EditorGUILayout.BeginHorizontal(EditorStyles.helpBox);
-                if (Event.current.type == EventType.Repaint && highlightStrength > 0f && IsAnyHighlighted(nodes))
-                    DrawRowHighlight(cardRect, highlightStrength);
+                if (Event.current.type == EventType.Repaint)
+                {
+                    if (_pendingScrollBinding == bind)
+                    {
+                        _scroll.y = Mathf.Max(0f, cardRect.y - 80f);
+                        _pendingScrollBinding = null;
+                        Repaint();
+                    }
+                    if (highlightStrength > 0f && IsAnyHighlighted(nodes))
+                        DrawRowHighlight(cardRect, highlightStrength);
+                }
                 var sprite = bind.missing ? null : LoadSprite(bind.assetPath);
                 var preview = GUILayoutUtility.GetRect(40, 40, GUILayout.Width(40), GUILayout.Height(40));
                 if (sprite != null && sprite.texture != null)
@@ -494,6 +507,8 @@ namespace Indey.UIPrefabBuilder.UI
                 EditorGUILayout.LabelField(title, EditorStyles.miniBoldLabel);
                 if (nodes.Count > 0 && BuilderStyles.IconButton("icon_hierarchy", "Jump to UI Hierarchy & highlight in Preview", "Hierarchy", fallbackWidth: 66f))
                     HighlightNodes(nodes, jumpToHierarchy: true);
+                if (!string.IsNullOrEmpty(bind.assetPath) && BuilderStyles.IconButton("icon_copy", "Copy asset path", "Copy", fallbackWidth: 44f))
+                    CopyWithToast(bind.assetPath, "asset path");
                 EditorGUILayout.EndHorizontal();
                 if (missing)
                 {
@@ -586,10 +601,28 @@ namespace Indey.UIPrefabBuilder.UI
             Repaint();
         }
 
+        private void LocateFromPreview(PlanHierarchyNode node)
+        {
+            if (node == null) return;
+            var binding = _draft.BindingFor(node);
+            if (_tab == 0 && binding != null && _missing.Contains(binding))
+            {
+                GUI.FocusControl(null);
+                _fold["missing"] = true;
+                _pendingScrollNode = null;
+                _pendingScrollBinding = binding;
+                HighlightNode(node);
+                return;
+            }
+            _pendingScrollBinding = null;
+            HighlightNodes(new[] { node }, jumpToHierarchy: true);
+        }
+
         private void ClearHighlight()
         {
             _highlightedNodes.Clear();
             _pendingScrollNode = null;
+            _pendingScrollBinding = null;
             _highlightUntil = 0;
             StopHighlightTicker();
         }
@@ -633,6 +666,44 @@ namespace Indey.UIPrefabBuilder.UI
             float alpha = Mathf.Clamp01(strength);
             EditorGUI.DrawRect(rect, new Color(1f, 0.78f, 0.16f, 0.22f * alpha));
             EditorGUI.DrawRect(new Rect(rect.x, rect.y, 3f, rect.height), new Color(1f, 0.80f, 0.18f, 0.95f * alpha));
+        }
+
+        private void CopyWithToast(string text, string label)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            EditorGUIUtility.systemCopyBuffer = text;
+            ShowNotification(new GUIContent($"Copied {label}:\n{text}"), 0.5);
+        }
+
+        private string BuildNodeFullPath(PlanHierarchyNode node)
+        {
+            if (node == null || string.IsNullOrEmpty(node.name)) return "";
+            var segments = new List<string> { node.name };
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { node.name };
+            var parent = node.parent;
+            while (!string.IsNullOrEmpty(parent) && segments.Count < 16)
+            {
+                var parentName = parent.Substring(parent.LastIndexOf('/') + 1);
+                if (!visited.Add(parentName)) break;
+                PlanHierarchyNode found = null;
+                foreach (var candidate in _draft.hierarchyNodes)
+                {
+                    if (candidate != null && string.Equals(candidate.name, parentName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        found = candidate;
+                        break;
+                    }
+                }
+                if (found == null)
+                {
+                    segments.Add(parent);
+                    break;
+                }
+                segments.Add(found.name);
+                parent = found.parent;
+            }
+            segments.Reverse();
+            return string.Join("/", segments);
         }
 
         private void DrawSection(string key, string title, bool editable, Action body)

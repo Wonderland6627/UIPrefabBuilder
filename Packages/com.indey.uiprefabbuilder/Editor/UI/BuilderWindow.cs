@@ -43,6 +43,11 @@ namespace Indey.UIPrefabBuilder.UI
         private PrefabWorkflowMode _workflowMode = PrefabWorkflowMode.Auto;
         private bool _reviewPlan;
         private string _taskAssetScope = "";
+        [NonSerialized] private readonly List<InputAreaState> _inputUndoStack = new List<InputAreaState>();
+        [NonSerialized] private int _inputUndoIndex = -1;
+        [NonSerialized] private string _inputUndoGroup;
+        [NonSerialized] private double _lastInputTypingTime;
+        private const int MaxInputUndoEntries = 100;
         private PlanReviewPanel _planWindow;
         private PlanCard _pendingPlan;
         private PlanCard _buildingPlan;
@@ -177,6 +182,7 @@ namespace Indey.UIPrefabBuilder.UI
                 _agent.ReviewPlan = _reviewPlan;
                 _agent.TaskAssetScope = _taskAssetScope;
             }
+            ResetInputUndoHistory();
             SessionAssetChanges.Changed += OnSessionAssetsChanged;
             _sessions.RestoreLastSession(_agent.History, _bubbles);
             _agent.RecalculateContextUsage();
@@ -232,6 +238,7 @@ namespace Indey.UIPrefabBuilder.UI
         private void OnGUI()
         {
             InitStyles();
+            HandleInputUndoShortcuts();
             DrawHeader();
 
             var bodyRect = new Rect(0, EditorStyles.toolbar.fixedHeight, position.width, position.height - EditorStyles.toolbar.fixedHeight);
@@ -326,6 +333,7 @@ namespace Indey.UIPrefabBuilder.UI
                 else
                 {
                     DrawChatArea();
+                    DrawPinnedPlanCard();
                     DrawChangedAssets();
                 }
 
@@ -994,7 +1002,13 @@ namespace Indey.UIPrefabBuilder.UI
                 EditorGUILayout.HelpBox(resumeBlock, MessageType.Warning);
 
             _inputScroll = EditorGUILayout.BeginScrollView(_inputScroll, GUILayout.Height(55));
-            _input = EditorGUILayout.TextArea(_input, _inputStyle, GUILayout.ExpandHeight(true));
+            EditorGUI.BeginChangeCheck();
+            var nextInput = EditorGUILayout.TextArea(_input, _inputStyle, GUILayout.ExpandHeight(true));
+            if (EditorGUI.EndChangeCheck())
+            {
+                _input = nextInput;
+                RecordInputAreaState(InputTypingGroup("chat"));
+            }
             EditorGUILayout.EndScrollView();
 
             // Bottom row: mode + Send/Stop + Confirm/Undo
@@ -1048,6 +1062,7 @@ namespace Indey.UIPrefabBuilder.UI
             {
                 _workflowMode = next;
                 EditorPrefs.SetInt(WorkflowModePref, (int)next);
+                RecordInputAreaState();
             }
             EditorGUI.EndDisabledGroup();
         }
@@ -1062,6 +1077,7 @@ namespace Indey.UIPrefabBuilder.UI
                 _reviewPlan = next;
                 EditorPrefs.SetBool(ReviewPlanPref, next);
                 if (_agent != null) _agent.ReviewPlan = next;
+                RecordInputAreaState();
             }
             if (!next)
             {
@@ -1075,6 +1091,7 @@ namespace Indey.UIPrefabBuilder.UI
                 _taskAssetScope = scope;
                 EditorPrefs.SetString(TaskScopePref, _taskAssetScope ?? "");
                 if (_agent != null) _agent.TaskAssetScope = _taskAssetScope;
+                RecordInputAreaState(InputTypingGroup("scope"));
             }
             EditorGUI.EndDisabledGroup();
             var scopeTip = BuilderStyles.IconContent("icon_detail",
@@ -1102,6 +1119,29 @@ namespace Indey.UIPrefabBuilder.UI
             return this != null && card != null && _pendingPlan == card && card.Status == PlanCard.Draft
                 && _agent?.State == AgentState.WaitingPlanApproval && PlanWorkingMemory.Current?.locked == false
                 && string.IsNullOrEmpty(_agent.History.ResumeBlockedReason);
+        }
+
+        private PlanCard GetLastValidPlanCard()
+        {
+            if (_bubbles == null || _bubbles.Count == 0) return null;
+            for (int i = _bubbles.Count - 1; i >= 0; i--)
+            {
+                var b = _bubbles[i];
+                if (b == null || b.Type != BubbleType.Plan || b.Plan == null) continue;
+                if (b.Plan.Status == PlanCard.Archived) continue;
+                return b.Plan;
+            }
+            return null;
+        }
+
+        private void DrawPinnedPlanCard()
+        {
+            var card = GetLastValidPlanCard();
+            if (card == null) return;
+
+            var divider = GUILayoutUtility.GetRect(1f, 1f, GUILayout.ExpandWidth(true));
+            EditorGUI.DrawRect(divider, new Color(0f, 0f, 0f, 0.25f));
+            DrawPlanCard(card);
         }
 
         private void DrawPlanCard(PlanCard card)
@@ -1547,6 +1587,7 @@ namespace Indey.UIPrefabBuilder.UI
             RequestAutoTitle(hasText ? text : displayText);
             PersistSession();
             _input = "";
+            RecordInputAreaState();
             _attachedFiles.Clear();
             GUI.FocusControl(null);
         }
@@ -1561,6 +1602,7 @@ namespace Indey.UIPrefabBuilder.UI
             RequestAutoTitle(string.IsNullOrWhiteSpace(userText) ? bubbleText : userText);
             PersistSession();
             _input = "";
+            RecordInputAreaState();
             _attachedFiles.Clear();
             GUI.FocusControl(null);
             _needsRepaint = true;
@@ -2050,6 +2092,123 @@ namespace Indey.UIPrefabBuilder.UI
             if (step <= 0) return ".";
             if (step == 1) return "..";
             return "...";
+        }
+
+        private struct InputAreaState : IEquatable<InputAreaState>
+        {
+            public string Input;
+            public PrefabWorkflowMode WorkflowMode;
+            public bool ReviewPlan;
+            public string TaskAssetScope;
+
+            public bool Equals(InputAreaState other) =>
+                string.Equals(Input, other.Input, StringComparison.Ordinal) &&
+                WorkflowMode == other.WorkflowMode &&
+                ReviewPlan == other.ReviewPlan &&
+                string.Equals(TaskAssetScope, other.TaskAssetScope, StringComparison.Ordinal);
+        }
+
+        private InputAreaState CaptureInputAreaState() => new InputAreaState
+        {
+            Input = _input ?? "",
+            WorkflowMode = _workflowMode,
+            ReviewPlan = _reviewPlan,
+            TaskAssetScope = _taskAssetScope ?? ""
+        };
+
+        private void ResetInputUndoHistory()
+        {
+            _inputUndoStack.Clear();
+            _inputUndoStack.Add(CaptureInputAreaState());
+            _inputUndoIndex = 0;
+            _inputUndoGroup = null;
+        }
+
+        private string InputTypingGroup(string fieldName)
+        {
+            var now = EditorApplication.timeSinceStartup;
+            if (now - _lastInputTypingTime > 0.8) _inputUndoGroup = null;
+            _lastInputTypingTime = now;
+            return "typing:" + fieldName;
+        }
+
+        private void RecordInputAreaState(string group = null)
+        {
+            if (_inputUndoStack.Count == 0 || _inputUndoIndex < 0)
+            {
+                ResetInputUndoHistory();
+                return;
+            }
+
+            var next = CaptureInputAreaState();
+            if (next.Equals(_inputUndoStack[_inputUndoIndex])) return;
+
+            if (_inputUndoIndex < _inputUndoStack.Count - 1)
+                _inputUndoStack.RemoveRange(_inputUndoIndex + 1, _inputUndoStack.Count - _inputUndoIndex - 1);
+
+            if (group != null && group == _inputUndoGroup && _inputUndoIndex > 0)
+            {
+                _inputUndoStack[_inputUndoIndex] = next;
+                return;
+            }
+
+            _inputUndoStack.Add(next);
+            if (_inputUndoStack.Count > MaxInputUndoEntries)
+                _inputUndoStack.RemoveAt(0);
+            _inputUndoIndex = _inputUndoStack.Count - 1;
+            _inputUndoGroup = group;
+        }
+
+        private void HandleInputUndoShortcuts()
+        {
+            var ev = Event.current;
+            if (ev.type == EventType.MouseDown)
+                _inputUndoGroup = null;
+
+            bool redo;
+            if (ev.type == EventType.KeyDown && (ev.control || ev.command) && !ev.alt &&
+                (ev.keyCode == KeyCode.Z || ev.keyCode == KeyCode.Y))
+                redo = ev.keyCode == KeyCode.Y || ev.shift;
+            else if ((ev.type == EventType.ValidateCommand || ev.type == EventType.ExecuteCommand) &&
+                     (ev.commandName == "Undo" || ev.commandName == "Redo"))
+                redo = ev.commandName == "Redo";
+            else return;
+
+            bool execute = ev.type != EventType.ValidateCommand;
+            ev.Use();
+            if (execute) ApplyInputUndo(redo);
+        }
+
+        private void ApplyInputUndo(bool redo)
+        {
+            if (_inputUndoStack.Count == 0) return;
+            int targetIndex = _inputUndoIndex + (redo ? 1 : -1);
+            if (targetIndex < 0 || targetIndex >= _inputUndoStack.Count) return;
+
+            _inputUndoIndex = targetIndex;
+            _inputUndoGroup = null;
+            var state = _inputUndoStack[_inputUndoIndex];
+            _input = state.Input ?? "";
+
+            if (!IsAgentRunning() && _pendingPlan == null)
+            {
+                _workflowMode = state.WorkflowMode;
+                EditorPrefs.SetInt(WorkflowModePref, (int)_workflowMode);
+                _reviewPlan = state.ReviewPlan;
+                EditorPrefs.SetBool(ReviewPlanPref, _reviewPlan);
+                _taskAssetScope = state.TaskAssetScope ?? "";
+                EditorPrefs.SetString(TaskScopePref, _taskAssetScope);
+                if (_agent != null)
+                {
+                    _agent.ReviewPlan = _reviewPlan;
+                    _agent.TaskAssetScope = _taskAssetScope;
+                }
+            }
+
+            GUI.FocusControl(null);
+            GUIUtility.keyboardControl = 0;
+            EditorGUIUtility.editingTextField = false;
+            Repaint();
         }
 
         private void HandleKeyboard()

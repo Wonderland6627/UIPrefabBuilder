@@ -857,6 +857,16 @@ namespace Indey.UIPrefabBuilder.Skills
                             ["text"] = new JObject { ["type"] = "string" },
                             ["fontSize"] = new JObject { ["type"] = "integer" },
                             ["color"] = new JObject { ["type"] = "string" },
+                            ["stylePreset"] = new JObject { ["type"] = "string", ["description"] = "Optional Typography Style Preset name from ProjectConfig." },
+                            ["fontRole"] = new JObject { ["type"] = "string", ["description"] = "Optional Typography Font Role key from ProjectConfig." },
+                            ["fontAssetPath"] = new JObject { ["type"] = "string", ["description"] = "Optional font asset path (Font or TMP_FontAsset)." },
+                            ["fontStyle"] = new JObject { ["type"] = "string", ["description"] = "Optional font style: Normal, Bold, Italic, BoldAndItalic." },
+                            ["alignment"] = new JObject { ["type"] = "string", ["description"] = "Optional text alignment: Left, Center, Right, TopLeft, MiddleCenter, etc." },
+                            ["outlineWidth"] = new JObject { ["type"] = "number", ["description"] = "Optional outline thickness (0-1) for preview and build." },
+                            ["outlineColor"] = new JObject { ["type"] = "string", ["description"] = "Optional outline color (#RRGGBB or #RRGGBBAA)." },
+                            ["shadow"] = new JObject { ["type"] = "boolean", ["description"] = "Optional drop shadow / underlay flag for preview and build." },
+                            ["shadowColor"] = new JObject { ["type"] = "string", ["description"] = "Optional shadow color (#RRGGBB or #RRGGBBAA)." },
+                            ["customFields"] = new JObject { ["type"] = "object", ["description"] = "Optional key/value serialized fields for custom Text subclasses." },
                             ["spriteSlot"] = new JObject { ["type"] = "string" },
                             ["notes"] = new JObject { ["type"] = "string" }
                         }

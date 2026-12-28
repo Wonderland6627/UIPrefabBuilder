@@ -202,8 +202,29 @@ namespace Indey.UIPrefabBuilder.Core
         public string text = "";
         public int fontSize;
         public string color = "";
+        public string stylePreset = "";
+        public string fontRole = "";
+        public string fontAssetPath = "";
+        public string fontStyle = "";
+        public string alignment = "";
+        public float outlineWidth;
+        public string outlineColor = "";
+        public bool shadow;
+        public string shadowColor = "";
+        public Dictionary<string, string> customFields;
         public string spriteSlot = "";
         public string notes = "";
+
+        public bool IsTextNode()
+        {
+            if (!string.IsNullOrEmpty(text) || !string.IsNullOrEmpty(stylePreset)
+                || !string.IsNullOrEmpty(fontRole) || !string.IsNullOrEmpty(fontAssetPath))
+                return true;
+            var type = controlType ?? "";
+            return type.IndexOf("text", StringComparison.OrdinalIgnoreCase) >= 0
+                || type.IndexOf("tmp", StringComparison.OrdinalIgnoreCase) >= 0
+                || type.IndexOf("label", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
     }
 
     [Serializable]

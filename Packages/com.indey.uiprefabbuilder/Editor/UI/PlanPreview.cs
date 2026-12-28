@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using Indey.UIPrefabBuilder.Config;
 using Indey.UIPrefabBuilder.Core;
@@ -275,9 +277,284 @@ namespace Indey.UIPrefabBuilder.UI
                 }
             }
             if (string.IsNullOrEmpty(node.text)) return;
-            label.fontSize = Mathf.Clamp(Mathf.RoundToInt((node.fontSize > 0 ? node.fontSize : 24) * scale), 5, 160);
-            label.normal.textColor = textOnly ? tint : Color.white;
-            GUI.Label(rect, node.text, label);
+            var visual = ResolveTextVisual(node, textOnly);
+            DrawTextVisual(rect, node.text, visual, scale, label);
+        }
+
+        internal struct ResolvedTextVisual
+        {
+            public string PresetName;
+            public string FontRole;
+            public string FontAssetPath;
+            public string FontDisplayName;
+            public float FontSize;
+            public Color Color;
+            public FontStyle FontStyle;
+            public TextAnchor Alignment;
+            public float OutlineWidth;
+            public Color OutlineColor;
+            public bool Shadow;
+            public Color ShadowColor;
+        }
+
+        private static readonly Dictionary<string, Font> PreviewFontCache = new Dictionary<string, Font>(StringComparer.OrdinalIgnoreCase);
+
+        private static readonly Vector2[] OutlineDirs =
+        {
+            new Vector2(-1, 0), new Vector2(1, 0), new Vector2(0, -1), new Vector2(0, 1),
+            new Vector2(-1, -1), new Vector2(1, -1), new Vector2(-1, 1), new Vector2(1, 1)
+        };
+
+        internal static ResolvedTextVisual ResolveTextVisual(PlanHierarchyNode node, bool useNodeTintAsTextColor = true)
+        {
+            var typo = ProjectConfig.Current?.typography;
+            var preset = !string.IsNullOrWhiteSpace(node?.stylePreset)
+                ? typo?.FindStylePreset(node.stylePreset)
+                : null;
+
+            var fontRole = !string.IsNullOrWhiteSpace(node?.fontRole) ? node.fontRole : (preset?.fontRole ?? "");
+            var fontAssetPath = !string.IsNullOrWhiteSpace(node?.fontAssetPath)
+                ? node.fontAssetPath
+                : (typo?.FindFontAssetPath(fontRole) ?? "");
+
+            float fontSize = node != null && node.fontSize > 0
+                ? node.fontSize
+                : (preset != null && preset.fontSize > 0f ? preset.fontSize : 24f);
+
+            Color color = Color.white;
+            if (useNodeTintAsTextColor && node != null && TryColor(node.color, out var nodeColor))
+                color = nodeColor;
+            else if (preset != null && TryColor(preset.colorHex, out var presetColor))
+                color = presetColor;
+
+            var styleStr = !string.IsNullOrWhiteSpace(node?.fontStyle) ? node.fontStyle : (preset?.fontStyle ?? "");
+            var fontStyle = ParseFontStyle(styleStr);
+            var alignment = ParseAlignment(node?.alignment);
+
+            float outlineWidth = node != null && node.outlineWidth > 0f
+                ? node.outlineWidth
+                : (preset != null && preset.outlineWidth > 0f ? preset.outlineWidth : 0f);
+            Color outlineColor = new Color(0f, 0f, 0f, 0.85f);
+            if (node != null && TryColor(node.outlineColor, out var nodeOutline))
+                outlineColor = nodeOutline;
+            else if (preset != null && TryColor(preset.outlineColor, out var presetOutline))
+                outlineColor = presetOutline;
+
+            bool shadow = (node != null && node.shadow) || (preset != null && preset.shadow);
+            Color shadowColor = new Color(0f, 0f, 0f, 0.65f);
+            if (node != null && TryColor(node.shadowColor, out var nodeShadow))
+                shadowColor = nodeShadow;
+            else if (preset != null && TryColor(preset.shadowColor, out var presetShadow))
+                shadowColor = presetShadow;
+
+            var fontName = !string.IsNullOrWhiteSpace(fontAssetPath)
+                ? Path.GetFileNameWithoutExtension(fontAssetPath)
+                : "";
+
+            return new ResolvedTextVisual
+            {
+                PresetName = preset != null ? preset.name : (node?.stylePreset ?? ""),
+                FontRole = fontRole,
+                FontAssetPath = fontAssetPath,
+                FontDisplayName = fontName,
+                FontSize = fontSize,
+                Color = color,
+                FontStyle = fontStyle,
+                Alignment = alignment,
+                OutlineWidth = outlineWidth,
+                OutlineColor = outlineColor,
+                Shadow = shadow,
+                ShadowColor = shadowColor
+            };
+        }
+
+        private static void DrawTextVisual(Rect rect, string text, ResolvedTextVisual visual, float scale, GUIStyle label)
+        {
+            var prevFont = label.font;
+            var prevStyle = label.fontStyle;
+            var prevAlign = label.alignment;
+            var prevColor = label.normal.textColor;
+
+            try
+            {
+                int scaledSize = Mathf.Clamp(Mathf.RoundToInt(visual.FontSize * scale), 5, 160);
+                label.font = LoadPreviewFont(visual.FontAssetPath);
+                label.fontSize = scaledSize;
+                label.fontStyle = visual.FontStyle;
+                label.alignment = visual.Alignment;
+
+                if (visual.Shadow)
+                {
+                    float dx = Mathf.Max(1f, Mathf.Round(1.5f * scale));
+                    float dy = Mathf.Max(1f, Mathf.Round(2f * scale));
+                    label.normal.textColor = visual.ShadowColor;
+                    GUI.Label(new Rect(rect.x + dx, rect.y + dy, rect.width, rect.height), text, label);
+                }
+
+                if (visual.OutlineWidth > 0f)
+                {
+                    int radius = Mathf.Clamp(Mathf.RoundToInt(visual.OutlineWidth * scaledSize * 0.14f), 1, 3);
+                    label.normal.textColor = visual.OutlineColor;
+                    for (int i = 0; i < OutlineDirs.Length; i++)
+                    {
+                        var dir = OutlineDirs[i];
+                        GUI.Label(new Rect(rect.x + dir.x * radius, rect.y + dir.y * radius, rect.width, rect.height), text, label);
+                    }
+                }
+
+                label.normal.textColor = visual.Color;
+                GUI.Label(rect, text, label);
+            }
+            finally
+            {
+                label.font = prevFont;
+                label.fontStyle = prevStyle;
+                label.alignment = prevAlign;
+                label.normal.textColor = prevColor;
+            }
+        }
+
+        private static Font LoadPreviewFont(string assetPath)
+        {
+            if (string.IsNullOrWhiteSpace(assetPath)) return null;
+            var normalized = assetPath.Replace('\\', '/').Trim();
+            if (PreviewFontCache.TryGetValue(normalized, out var cached))
+                return cached != null ? cached : null;
+
+            Font resolved = AssetDatabase.LoadAssetAtPath<Font>(normalized);
+            if (resolved == null)
+            {
+                var main = AssetDatabase.LoadMainAssetAtPath(normalized);
+                if (main != null)
+                    resolved = ExtractSourceFontFromAsset(main) ?? FindSiblingSourceFont(normalized);
+            }
+
+            PreviewFontCache[normalized] = resolved;
+            return resolved;
+        }
+
+        private static Font ExtractSourceFontFromAsset(UnityEngine.Object asset)
+        {
+            var type = asset.GetType();
+            var flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+            // 1. Dynamic TMP_FontAsset: sourceFontFile / m_SourceFontFile
+            var prop = type.GetProperty("sourceFontFile", flags);
+            if (prop != null && typeof(Font).IsAssignableFrom(prop.PropertyType))
+            {
+                try
+                {
+                    var f = prop.GetValue(asset) as Font;
+                    if (f != null) return f;
+                }
+                catch { }
+            }
+
+            // 2. Static TMP_FontAsset: m_SourceFontFile_EditorRef / m_SourceFontFile / m_SourceFontFileGUID
+            var so = new SerializedObject(asset);
+            var editorRef = so.FindProperty("m_SourceFontFile_EditorRef");
+            if (editorRef != null && editorRef.propertyType == SerializedPropertyType.ObjectReference
+                && editorRef.objectReferenceValue is Font editorFont)
+                return editorFont;
+
+            var runtimeRef = so.FindProperty("m_SourceFontFile");
+            if (runtimeRef != null && runtimeRef.propertyType == SerializedPropertyType.ObjectReference
+                && runtimeRef.objectReferenceValue is Font runtimeFont)
+                return runtimeFont;
+
+            var guidProp = so.FindProperty("m_SourceFontFileGUID");
+            if (guidProp != null && guidProp.propertyType == SerializedPropertyType.String
+                && !string.IsNullOrWhiteSpace(guidProp.stringValue))
+            {
+                var guidPath = AssetDatabase.GUIDToAssetPath(guidProp.stringValue.Trim());
+                if (!string.IsNullOrEmpty(guidPath))
+                {
+                    var byGuid = AssetDatabase.LoadAssetAtPath<Font>(guidPath);
+                    if (byGuid != null) return byGuid;
+                }
+            }
+
+            // 3. Fallback: match project Font by m_FaceInfo.m_FamilyName
+            var familyProp = so.FindProperty("m_FaceInfo.m_FamilyName");
+            if (familyProp != null && familyProp.propertyType == SerializedPropertyType.String
+                && !string.IsNullOrWhiteSpace(familyProp.stringValue))
+            {
+                var byFamily = FindProjectFontByName(familyProp.stringValue.Trim());
+                if (byFamily != null) return byFamily;
+            }
+
+            return null;
+        }
+
+        private static Font FindProjectFontByName(string familyName)
+        {
+            if (string.IsNullOrWhiteSpace(familyName)) return null;
+            var guids = AssetDatabase.FindAssets($"{familyName} t:Font");
+            if (guids == null || guids.Length == 0) return null;
+            var path = AssetDatabase.GUIDToAssetPath(guids[0]);
+            return string.IsNullOrEmpty(path) ? null : AssetDatabase.LoadAssetAtPath<Font>(path);
+        }
+
+        private static Font FindSiblingSourceFont(string assetPath)
+        {
+            var dir = Path.GetDirectoryName(assetPath)?.Replace('\\', '/');
+            if (string.IsNullOrEmpty(dir)) return null;
+            var stem = Path.GetFileNameWithoutExtension(assetPath);
+            if (stem.EndsWith(" SDF", StringComparison.OrdinalIgnoreCase))
+                stem = stem.Substring(0, stem.Length - 4).Trim();
+
+            var ttf = AssetDatabase.LoadAssetAtPath<Font>($"{dir}/{stem}.ttf");
+            if (ttf != null) return ttf;
+            return AssetDatabase.LoadAssetAtPath<Font>($"{dir}/{stem}.otf");
+        }
+
+        private static FontStyle ParseFontStyle(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return FontStyle.Normal;
+            var s = value.Trim().ToLowerInvariant();
+            if (s.Contains("bold") && s.Contains("italic")) return FontStyle.BoldAndItalic;
+            if (s.Contains("bold")) return FontStyle.Bold;
+            if (s.Contains("italic")) return FontStyle.Italic;
+            return FontStyle.Normal;
+        }
+
+        private static TextAnchor ParseAlignment(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return TextAnchor.MiddleCenter;
+            var s = value.Trim().ToLowerInvariant().Replace("_", "").Replace(" ", "");
+            switch (s)
+            {
+                case "left":
+                case "middleleft":
+                case "midlineleft":
+                    return TextAnchor.MiddleLeft;
+                case "right":
+                case "middleright":
+                case "midlineright":
+                    return TextAnchor.MiddleRight;
+                case "topleft":
+                case "upperleft":
+                    return TextAnchor.UpperLeft;
+                case "top":
+                case "topcenter":
+                case "uppercenter":
+                    return TextAnchor.UpperCenter;
+                case "topright":
+                case "upperright":
+                    return TextAnchor.UpperRight;
+                case "bottomleft":
+                case "lowerleft":
+                    return TextAnchor.LowerLeft;
+                case "bottom":
+                case "bottomcenter":
+                case "lowercenter":
+                    return TextAnchor.LowerCenter;
+                case "bottomright":
+                case "lowerright":
+                    return TextAnchor.LowerRight;
+                default:
+                    return TextAnchor.MiddleCenter;
+            }
         }
 
         private static void DrawBinding(Rect rect, PlanSpriteBinding binding, Color tint, float scale, Func<string, Sprite> load)

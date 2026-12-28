@@ -785,6 +785,12 @@ namespace Indey.UIPrefabBuilder.Config
                     : "";
                 list.Add($"autoSize={(preset.autoSizing > 0 ? "true" : "false")}{range}");
             }
+            if (preset.outlineWidth > 0f)
+                list.Add(string.IsNullOrWhiteSpace(preset.outlineColor)
+                    ? $"outline={preset.outlineWidth:0.##}"
+                    : $"outline={preset.outlineWidth:0.##} {preset.outlineColor}");
+            if (preset.shadow)
+                list.Add(string.IsNullOrWhiteSpace(preset.shadowColor) ? "shadow=true" : $"shadow={preset.shadowColor}");
             if (preset.customFields != null && preset.customFields.Count > 0)
             {
                 var cfParts = new List<string>();
@@ -840,6 +846,10 @@ namespace Indey.UIPrefabBuilder.Config
                     if (p.autoSizing != 0) pObj["enableAutoSizing"] = p.autoSizing > 0;
                     if (p.fontSizeMin > 0f) pObj["fontSizeMin"] = p.fontSizeMin;
                     if (p.fontSizeMax > 0f) pObj["fontSizeMax"] = p.fontSizeMax;
+                    if (p.outlineWidth > 0f) pObj["outlineWidth"] = p.outlineWidth;
+                    if (!string.IsNullOrWhiteSpace(p.outlineColor)) pObj["outlineColor"] = p.outlineColor;
+                    if (p.shadow) pObj["shadow"] = true;
+                    if (!string.IsNullOrWhiteSpace(p.shadowColor)) pObj["shadowColor"] = p.shadowColor;
                     if (p.customFields != null && p.customFields.Count > 0)
                     {
                         var cfObj = new JObject();
@@ -879,6 +889,10 @@ namespace Indey.UIPrefabBuilder.Config
         public int autoSizing;
         public float fontSizeMin;
         public float fontSizeMax;
+        public float outlineWidth;
+        public string outlineColor = "";
+        public bool shadow;
+        public string shadowColor = "";
         public List<SerializedFieldEntry> customFields = new List<SerializedFieldEntry>();
     }
 

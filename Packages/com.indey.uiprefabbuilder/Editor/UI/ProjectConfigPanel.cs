@@ -909,6 +909,15 @@ namespace Indey.UIPrefabBuilder.UI
                     newMax = EditorGUILayout.FloatField("Font Size Max", preset.fontSizeMax);
                 }
 
+                var newOutlineWidth = EditorGUILayout.FloatField("Outline Width", preset.outlineWidth);
+                var newOutlineColor = newOutlineWidth > 0f || !string.IsNullOrEmpty(preset.outlineColor)
+                    ? EditorGUILayout.TextField("Outline Color", preset.outlineColor)
+                    : preset.outlineColor;
+                var newShadow = EditorGUILayout.Toggle("Shadow", preset.shadow);
+                var newShadowColor = newShadow || !string.IsNullOrEmpty(preset.shadowColor)
+                    ? EditorGUILayout.TextField("Shadow Color", preset.shadowColor)
+                    : preset.shadowColor;
+
                 if (EditorGUI.EndChangeCheck())
                 {
                     RecordUndo("Edit Text Style Preset");
@@ -921,6 +930,10 @@ namespace Indey.UIPrefabBuilder.UI
                     preset.autoSizing = newAutoSizing;
                     preset.fontSizeMin = Mathf.Max(0f, newMin);
                     preset.fontSizeMax = Mathf.Max(0f, newMax);
+                    preset.outlineWidth = Mathf.Max(0f, newOutlineWidth);
+                    preset.outlineColor = newOutlineColor ?? "";
+                    preset.shadow = newShadow;
+                    preset.shadowColor = newShadowColor ?? "";
                 }
 
                 // Optional custom serialized fields

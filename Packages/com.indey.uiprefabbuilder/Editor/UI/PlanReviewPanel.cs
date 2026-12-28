@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Indey.UIPrefabBuilder.Config;
 using Indey.UIPrefabBuilder.Core;
 using UnityEditor;
 using UnityEngine;
@@ -332,6 +333,7 @@ namespace Indey.UIPrefabBuilder.UI
                         DrawRowHighlight(row, highlightStrength);
                 }
                 bool isImage = node.controlType?.IndexOf("Image", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool isText = node.IsTextNode();
                 if (isImage && editable) HandleSpriteDrop(row, node);
                 GUILayout.Space(16 + HierarchyDepth(node) * 14);
                 bool active = !_hiddenNodes.Contains(node);
@@ -342,10 +344,12 @@ namespace Indey.UIPrefabBuilder.UI
                     GUI.changed = true;
                     Repaint();
                 }
-                var label = $"{node.name}   ·   {node.controlType}   {node.width:0}×{node.height:0}   {node.text}";
+                var label = BuildNodeRowLabel(node, isText, out var textSwatch);
                 bool nextExpanded = EditorGUILayout.Foldout(expanded, label, true);
                 _fold[key] = nextExpanded;
                 if (!expanded && nextExpanded) HighlightNode(node);
+                if (isText)
+                    DrawColorSwatch(textSwatch);
                 _locateButtonStyle ??= new GUIStyle(EditorStyles.miniButton)
                 {
                     alignment = TextAnchor.MiddleCenter,
@@ -393,16 +397,14 @@ namespace Indey.UIPrefabBuilder.UI
                     var pos = EditorGUILayout.Vector2Field("Position", new Vector2(node.x, node.y));
                     node.x = pos.x;
                     node.y = pos.y;
-                    node.text = EditorGUILayout.TextField("Text", node.text ?? "");
-                    node.fontSize = EditorGUILayout.IntField("Font size", node.fontSize);
-                    EditorGUILayout.BeginHorizontal();
-                    node.color = EditorGUILayout.TextField("Color", node.color ?? "");
-                    var tint = PlanPreview.TryColor(node.color, out var parsed) ? parsed : Color.white;
-                    EditorGUI.BeginChangeCheck();
-                    var picked = EditorGUILayout.ColorField(GUIContent.none, tint, true, true, false, GUILayout.Width(112));
-                    if (EditorGUI.EndChangeCheck() && editable)
-                        node.color = "#" + ColorUtility.ToHtmlStringRGBA(picked);
-                    EditorGUILayout.EndHorizontal();
+                    if (isText)
+                    {
+                        DrawTextNodeInspector(node, editable);
+                    }
+                    else
+                    {
+                        DrawColorRow("Color", ref node.color, Color.white, editable);
+                    }
                     var slot = EditorGUILayout.DelayedTextField("Sprite slot", node.spriteSlot ?? "");
                     if (slot != node.spriteSlot && editable)
                     {
@@ -411,6 +413,226 @@ namespace Indey.UIPrefabBuilder.UI
                     }
                     node.notes = EditorGUILayout.TextField("Notes", node.notes ?? "");
                 });
+            }
+        }
+
+        private static readonly string[] FontStyleOptions = { "(Default)", "Normal", "Bold", "Italic", "BoldAndItalic" };
+        private static readonly string[] AlignmentOptions =
+        {
+            "(Default)", "Left", "Center", "Right",
+            "TopLeft", "TopCenter", "TopRight",
+            "BottomLeft", "BottomCenter", "BottomRight"
+        };
+
+        private static string BuildNodeRowLabel(PlanHierarchyNode node, bool isText, out Color swatch)
+        {
+            swatch = Color.white;
+            var baseLabel = $"{node.name}   ·   {node.controlType}   {node.width:0}×{node.height:0}";
+            if (!isText) return string.IsNullOrEmpty(node.text) ? baseLabel : $"{baseLabel}   {node.text}";
+
+            var visual = PlanPreview.ResolveTextVisual(node);
+            swatch = visual.Color;
+
+            var parts = new List<string> { baseLabel };
+            if (!string.IsNullOrEmpty(node.text))
+            {
+                var snippet = node.text.Length > 24 ? node.text.Substring(0, 24) + "…" : node.text;
+                parts.Add($"\"{snippet}\"");
+            }
+
+            parts.Add($"{visual.FontSize:0}pt");
+
+            if (!string.IsNullOrWhiteSpace(visual.PresetName))
+                parts.Add($"[{visual.PresetName}]");
+            else if (!string.IsNullOrWhiteSpace(visual.FontDisplayName))
+                parts.Add(visual.FontDisplayName);
+            else if (!string.IsNullOrWhiteSpace(visual.FontRole))
+                parts.Add($"role:{visual.FontRole}");
+
+            if (visual.FontStyle != FontStyle.Normal)
+                parts.Add(visual.FontStyle.ToString());
+            if (visual.OutlineWidth > 0f)
+                parts.Add("Outline");
+            if (visual.Shadow)
+                parts.Add("Shadow");
+
+            return string.Join("   ·   ", parts);
+        }
+
+        private static void DrawColorSwatch(Color color)
+        {
+            var r = GUILayoutUtility.GetRect(14f, 14f, GUILayout.Width(14f), GUILayout.Height(14f));
+            r.y += 2f;
+            if (Event.current.type != EventType.Repaint) return;
+            EditorGUI.DrawRect(r, new Color(0.1f, 0.1f, 0.1f, 0.9f));
+            EditorGUI.DrawRect(new Rect(r.x + 1f, r.y + 1f, r.width - 2f, r.height - 2f), color);
+        }
+
+        private static void DrawColorRow(string label, ref string colorText, Color fallback, bool editable)
+        {
+            EditorGUILayout.BeginHorizontal();
+            colorText = EditorGUILayout.TextField(label, colorText ?? "");
+            var tint = PlanPreview.TryColor(colorText, out var parsed) ? parsed : fallback;
+            EditorGUI.BeginChangeCheck();
+            var picked = EditorGUILayout.ColorField(GUIContent.none, tint, true, true, false, GUILayout.Width(112));
+            if (EditorGUI.EndChangeCheck() && editable)
+                colorText = "#" + ColorUtility.ToHtmlStringRGBA(picked);
+            EditorGUILayout.EndHorizontal();
+        }
+
+        private void DrawTextNodeInspector(PlanHierarchyNode node, bool editable)
+        {
+            var typo = ProjectConfig.Current?.typography;
+
+            node.text = EditorGUILayout.TextField("Text", node.text ?? "");
+
+            // Style Preset (dropdown when configured, fallback to text field)
+            if (typo?.stylePresets != null && typo.stylePresets.Count > 0)
+            {
+                var names = new List<string> { "(None)" };
+                foreach (var p in typo.stylePresets)
+                    if (p != null && !string.IsNullOrWhiteSpace(p.name)) names.Add(p.name);
+                int cur = string.IsNullOrWhiteSpace(node.stylePreset)
+                    ? 0
+                    : names.FindIndex(n => string.Equals(n, node.stylePreset, StringComparison.OrdinalIgnoreCase));
+                if (cur < 0) { names.Add(node.stylePreset); cur = names.Count - 1; }
+                int next = EditorGUILayout.Popup("Style preset", cur, names.ToArray());
+                if (editable && next != cur)
+                    node.stylePreset = next == 0 ? "" : names[next];
+            }
+            else
+            {
+                node.stylePreset = EditorGUILayout.TextField("Style preset", node.stylePreset ?? "");
+            }
+
+            // Font Role (dropdown when configured)
+            if (typo?.fontMapping != null && typo.fontMapping.Count > 0)
+            {
+                var roles = new List<string> { "(None)" };
+                foreach (var f in typo.fontMapping)
+                    if (f != null && !string.IsNullOrWhiteSpace(f.role)) roles.Add(f.role);
+                int cur = string.IsNullOrWhiteSpace(node.fontRole)
+                    ? 0
+                    : roles.FindIndex(r => string.Equals(r, node.fontRole, StringComparison.OrdinalIgnoreCase));
+                if (cur < 0) { roles.Add(node.fontRole); cur = roles.Count - 1; }
+                int next = EditorGUILayout.Popup("Font role", cur, roles.ToArray());
+                if (editable && next != cur)
+                    node.fontRole = next == 0 ? "" : roles[next];
+            }
+            else
+            {
+                node.fontRole = EditorGUILayout.TextField("Font role", node.fontRole ?? "");
+            }
+
+            // Font Asset (accepts Font or TMP_FontAsset without hard TMPro dependency)
+            var currentFontObj = !string.IsNullOrWhiteSpace(node.fontAssetPath)
+                ? AssetDatabase.LoadMainAssetAtPath(node.fontAssetPath)
+                : null;
+            var pickedFontObj = EditorGUILayout.ObjectField("Font asset", currentFontObj, typeof(UnityEngine.Object), false);
+            if (editable && pickedFontObj != currentFontObj)
+                node.fontAssetPath = pickedFontObj != null ? AssetDatabase.GetAssetPath(pickedFontObj).Replace('\\', '/') : "";
+            node.fontAssetPath = EditorGUILayout.TextField("Font path", node.fontAssetPath ?? "");
+
+            node.fontSize = EditorGUILayout.IntField("Font size", node.fontSize);
+            DrawColorRow("Color", ref node.color, Color.white, editable);
+
+            // Font Style
+            int styleIdx = FindOptionIndex(FontStyleOptions, node.fontStyle);
+            int nextStyleIdx = EditorGUILayout.Popup("Font style", styleIdx, FontStyleOptions);
+            if (editable && nextStyleIdx != styleIdx)
+                node.fontStyle = nextStyleIdx == 0 ? "" : FontStyleOptions[nextStyleIdx];
+
+            // Alignment
+            int alignIdx = FindOptionIndex(AlignmentOptions, node.alignment);
+            int nextAlignIdx = EditorGUILayout.Popup("Alignment", alignIdx, AlignmentOptions);
+            if (editable && nextAlignIdx != alignIdx)
+                node.alignment = nextAlignIdx == 0 ? "" : AlignmentOptions[nextAlignIdx];
+
+            // Outline
+            node.outlineWidth = Mathf.Max(0f, EditorGUILayout.FloatField("Outline width", node.outlineWidth));
+            if (node.outlineWidth > 0f || !string.IsNullOrEmpty(node.outlineColor))
+                DrawColorRow("Outline color", ref node.outlineColor, new Color(0f, 0f, 0f, 0.85f), editable);
+
+            // Shadow
+            node.shadow = EditorGUILayout.Toggle("Shadow", node.shadow);
+            if (node.shadow || !string.IsNullOrEmpty(node.shadowColor))
+                DrawColorRow("Shadow color", ref node.shadowColor, new Color(0f, 0f, 0f, 0.65f), editable);
+
+            // Custom serialized fields (generic key/value pairs for any custom Text subclass)
+            DrawCustomFieldsEditor(node, editable);
+        }
+
+        private static int FindOptionIndex(string[] options, string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return 0;
+            for (int i = 1; i < options.Length; i++)
+                if (string.Equals(options[i], value.Trim(), StringComparison.OrdinalIgnoreCase))
+                    return i;
+            return 0;
+        }
+
+        private static void DrawCustomFieldsEditor(PlanHierarchyNode node, bool editable)
+        {
+            int count = node.customFields?.Count ?? 0;
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Label($"Custom fields ({count})", EditorStyles.miniLabel);
+            GUILayout.FlexibleSpace();
+            using (new EditorGUI.DisabledScope(!editable))
+            {
+                if (GUILayout.Button("+ Field", EditorStyles.miniButton, GUILayout.Width(56)))
+                {
+                    node.customFields ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    var key = "Field";
+                    for (int n = 2; node.customFields.ContainsKey(key); n++)
+                        key = "Field" + n;
+                    node.customFields[key] = "";
+                    GUI.changed = true;
+                }
+            }
+            EditorGUILayout.EndHorizontal();
+
+            if (node.customFields == null || node.customFields.Count == 0) return;
+
+            var keys = new List<string>(node.customFields.Keys);
+            string removeKey = null;
+            string renameFrom = null, renameTo = null;
+
+            foreach (var k in keys)
+            {
+                var val = node.customFields[k] ?? "";
+                EditorGUILayout.BeginHorizontal();
+                var newKey = EditorGUILayout.DelayedTextField(k);
+                var newVal = EditorGUILayout.TextField(val);
+                if (editable)
+                {
+                    if (!string.IsNullOrWhiteSpace(newKey) && newKey != k && !node.customFields.ContainsKey(newKey))
+                    {
+                        renameFrom = k;
+                        renameTo = newKey;
+                    }
+                    if (newVal != val)
+                        node.customFields[k] = newVal;
+                }
+                using (new EditorGUI.DisabledScope(!editable))
+                {
+                    if (GUILayout.Button("x", EditorStyles.miniButton, GUILayout.Width(20)))
+                        removeKey = k;
+                }
+                EditorGUILayout.EndHorizontal();
+            }
+
+            if (renameFrom != null && renameTo != null)
+            {
+                var v = node.customFields[renameFrom];
+                node.customFields.Remove(renameFrom);
+                node.customFields[renameTo] = v;
+                GUI.changed = true;
+            }
+            if (removeKey != null)
+            {
+                node.customFields.Remove(removeKey);
+                if (node.customFields.Count == 0) node.customFields = null;
+                GUI.changed = true;
             }
         }
 

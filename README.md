@@ -150,43 +150,9 @@ https://github.com/Wonderland6627/UIPrefabBuilder.git?path=Packages/com.indey.ui
 
 ### 4 阶段工作流
 
-```mermaid
-flowchart LR
-    A[💬 用户输入] --> B["🔍 Phase 1: Understand<br/>项目配置 + 搜索资源 + 分析场景"]
-    B --> C["🏗️ Phase 2: Build<br/>批量创建 + 批量布局"]
-    C --> D["✅ Phase 3: Verify<br/>截图分析 / 层级检查"]
-    D --> E["📦 Phase 4: Finalize<br/>保存 Prefab + 总结"]
-    D -->|发现问题| C
-```
+用户输入依次经过 **Understand**（项目配置 + 搜索资源 + 分析场景）→ **Build**（批量创建 + 批量布局）→ **Verify**（截图分析 / 层级检查）→ **Finalize**（保存 Prefab + 总结）；Verify 发现问题时回到 Build 定点修复。
 
 ### 核心架构
-
-```mermaid
-flowchart TB
-    subgraph UI["BuilderWindow · 三栏布局"]
-        direction LR
-        LEFT["Settings + Console<br/>LLM / Agent 设置 · 实时日志"]
-        CENTER["Chat Panel<br/>流式消息 · Thinking · 工具调用"]
-        RIGHT["Project Config<br/>Sprite/Prefab · Rules"]
-    end
-
-    CENTER --> ENG["AgentEngine<br/>4-Phase Agentic Loop"]
-    RIGHT -.->|BuildPromptSection| ENG
-
-    ENG --> TR["ToolRegistry<br/>Definitions"]
-    ENG --> LLM["LLMClient<br/>SSE · Tool Call · Vision"]
-    ENG --> MH["MessageHistory<br/>Compression · Multimodal"]
-
-    TR --> TM["TransactionManager<br/>任务级 Undo"]
-    TR --> SK["Skills Layer<br/>ToolExecutor → UICreator / Helpers"]
-
-    SK --> IDX["Indexing<br/>CLIP · AssetIndexer · VectorStore"]
-    SK --> CMP["Compiler<br/>DynamicCompiler · SandboxValidator"]
-    SK --> TX["Transaction<br/>UndoScope · SnapshotService"]
-    SK --> ASY["Async<br/>BackgroundWorker · MainThreadDispatcher"]
-
-    LEFT --> LOG["ConsoleLogger & SessionManager<br/>%LOCALAPPDATA%/UIPrefabBuilder/Projects/.../Sessions"]
-```
 
 | 层级 | 模块 | 职责 |
 |------|------|------|

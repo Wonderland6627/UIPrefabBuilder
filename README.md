@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://unity.com/releases/editor/whats-new/2021.3.0"><img src="https://img.shields.io/badge/Unity-2021.3%2B-blue?logo=unity" alt="Unity 2021.3+"/></a>
-  <img src="https://img.shields.io/badge/version-0.5.0-green" alt="Version"/>
+  <img src="https://img.shields.io/badge/version-0.7.0-green" alt="Version"/>
   <img src="https://img.shields.io/badge/platform-Editor%20Only-lightgrey" alt="Platform"/>
   <img src="https://img.shields.io/badge/LLM-OpenAI%20Compatible-orange?logo=openai" alt="LLM"/>
   <img src="https://img.shields.io/badge/license-MIT-purple" alt="License"/>
@@ -36,21 +36,22 @@
 | | Feature | Description |
 |---|---------|-------------|
 | 🤖 | **自然语言驱动** | 描述需求，AI 自主规划并执行完整 UI 构建流程 |
+| 🗺️ | **计划模式与画布预览** | 支持先生成可审阅的执行计划再锁定执行；内置画布预览、节点高亮与点击定位节点/资源、文本样式预设渲染、计划编辑与 Undo/Redo |
 | 🖼️ | **设计稿还原** | 上传设计稿图片，Agent 分析结构、匹配本地资源、还原 UGUI 并对比验证 |
 | 🔍 | **CLIP 视觉索引** | 基于 CLIP embedding 的语义搜图与视觉相似度匹配，超越文件名搜索 |
 | 🔧 | **78 结构化工具** | 基于 OpenAI Function Calling，覆盖资源搜索、批量创建、Tab/Toggle 交互结构、属性设置、布局、特效、Prefab 全流程 |
-| 📐 | **项目级配置** | Sprite/Prefab 映射、组件类型覆盖、Rules 规则（优先于目测尺寸）、设计分辨率，自动注入 Agent Prompt |
+| 📐 | **项目级配置与排版预设** | 统一带角色资产目录、Sprite/Prefab 映射、排版字体角色与样式预设（含宿主同步与自定义字段）、组件覆盖、Rules 规则，自动保存与 Undo |
 | ⚡ | **Batch-First 架构** | `create_batch` 一次创建整棵 UI 树，`set_rect_transform_batch` 一次定位所有元素 |
-| 🛡️ | **Prefab 安全保护** | 禁止覆盖已有 prefab、禁止 apply 写回源、禁止销毁 Prefab 实例/已有 Canvas；优先 `instantiate_prefab` 后就地调整 |
+| 🛡️ | **Prefab 安全保护** | 禁止覆盖已有 prefab、禁止 apply 写回源、禁止销毁 Prefab 实例/已有 Canvas；支持新增/修改/自动模式并展示修改资源列表 |
 | 🚧 | **Agent 护栏** | 拦截摄像机调试/破坏性 `execute_code`、重复脚本与单次搜索空转；强制截图→分析→结构化裁定闭环 |
-| 🔄 | **4 阶段工作流** | Understand → Build → Verify → Finalize，Agent 自主遵循最佳实践 |
+| 🔄 | **4 阶段工作流** | Understand → Build → Verify → Finalize（可选前置 Plan 审阅阶段），Agent 自主遵循最佳实践 |
 | 🎛️ | **交互结构优先** | Tab 用 `create_tab_bar`、可选项用 `create_toggle`、编辑框用完整接线的 `create_inputfield`；禁止用纯 Image+Text 冒充 |
 | 📸 | **视觉验证** | `take_screenshot` → `analyze_screenshot` → `report_visual_verdict`（像素抽样 + 工厂默认/结构校验），改场景后强制重截；不匹配则定点修复（需 Vision） |
 | 🪞 | **通用反射引擎** | `set_component_property` 可通过反射设置任意组件的任意属性 |
-| 📡 | **流式响应** | SSE 实时流式输出，支持 Thinking/Extended Thinking 展示 |
-| 💾 | **会话管理** | 多会话保存/加载/导出，持久化于 `Library/UIPrefabBuilder/Sessions`，每会话独立日志 |
-| 🧠 | **上下文压缩** | 自动截断/摘要历史工具结果，长任务不会 token 溢出 |
-| ↩️ | **事务级 Undo** | `TransactionManager` 将单次 Agent 任务打包为 Undo 组，可随时 Rollback 整次任务 |
+| 📡 | **流式响应与思考归档** | SSE 实时流式输出，支持深度思考折叠归档、回复耗时、Markdown 渲染与工具调用摘要气泡 |
+| 💾 | **会话管理与用量统计** | 按会话单目录保存 `session.json` / `session.log` / `attachments/` / `plans/`，记录总执行耗时与上下文 token 用量，支持 Chat Undo |
+| 🧠 | **上下文压缩** | 自动截断/摘要历史工具结果，计划预览摘要去重限长注入，长任务不会 token 溢出 |
+| ↩️ | **事务级 Undo** | `TransactionManager` 按需开启构建事务，将单次 Agent 任务打包为 Undo 组，可随时 Rollback 整次任务 |
 
 ---
 
@@ -67,7 +68,7 @@ https://github.com/Wonderland6627/UIPrefabBuilder.git?path=Packages/com.indey.ui
 如需锁定版本，可追加 `#v版本号`：
 
 ```
-https://github.com/Wonderland6627/UIPrefabBuilder.git?path=Packages/com.indey.uiprefabbuilder#v0.5.0
+https://github.com/Wonderland6627/UIPrefabBuilder.git?path=Packages/com.indey.uiprefabbuilder#v0.7.0
 ```
 
 ### 方式二：手动编辑 manifest.json
@@ -95,8 +96,8 @@ https://github.com/Wonderland6627/UIPrefabBuilder.git?path=Packages/com.indey.ui
 2. 在**左侧** Settings 面板（上半区）填入：
    - **Base URL** — OpenAI 兼容 API 地址（如 `https://api.openai.com/v1`）
    - **API Key** — 你的 API 密钥
-   - **Model** — 模型名称（如 `gpt-4o`、`claude-sonnet-4-20250514`）
-3. 在 Settings 面板（下半区 **Agent Configuration**）按需调整超时、步数、Extended Thinking、Visual Verification 等
+   - **Model** — 模型名称（如 `gpt-4o`、`gpt-6.2-sol`、`gemini-3.6-flash`、`deepseek-chat`）
+3. 在 Settings 面板（下半区 **Agent Configuration**）按需调整超时、步数、启用深度思考、Visual Verification 等
 
 ### 2. 配置项目规范（推荐）
 
@@ -184,7 +185,7 @@ flowchart TB
     SK --> TX["Transaction<br/>UndoScope · SnapshotService"]
     SK --> ASY["Async<br/>BackgroundWorker · MainThreadDispatcher"]
 
-    LEFT --> LOG["ConsoleLogger<br/>Library/UIPrefabBuilder/Logs · Sessions"]
+    LEFT --> LOG["ConsoleLogger & SessionManager<br/>%LOCALAPPDATA%/UIPrefabBuilder/Projects/.../Sessions"]
 ```
 
 | 层级 | 模块 | 职责 |
@@ -380,8 +381,8 @@ flowchart TB
 | Max Retries | LLM 请求失败重试次数 | 2 |
 | Exec Timeout (s) | 工具执行超时秒数 | 5 |
 | Auto Execute | 是否自动执行 | `true` |
-| Extended Thinking | 是否启用扩展思考（Claude 系列） | `false` |
-| Thinking Budget | Extended Thinking token 预算 | 4096 |
+| 启用深度思考 | 是否启用模型默认思考方式并折叠归档思考摘要（OpenAI / Gemini / DeepSeek / Grok / Qwen 等） | `false` |
+| 回复语言 | 配置模型回复语言偏好 | Auto |
 | Visual Verification | 是否启用 Phase 3 视觉验证流程（依赖 Supports Vision；探测失败可自动关闭，成功可恢复；用户手动开关不被覆盖） | `true` |
 
 #### Asset Indexing（Settings 面板 · 左侧）
@@ -401,7 +402,7 @@ flowchart TB
 
 ### 项目配置（Project Config 面板 · 右侧）
 
-保存在 `ProjectSettings/UIPrefabBuilderConfig.json`，支持 Save / Export / Import / Reset。
+保存在 `ProjectSettings/UIPrefabBuilderConfig.json`，支持自动保存、Refresh 与 Undo（配置文件缺失时只读提示）。
 
 | 配置项 | 说明 | 对 Agent 的影响 |
 |--------|------|----------------|
@@ -410,6 +411,8 @@ flowchart TB
 | Screen Match Mode | CanvasScaler 匹配模式（MatchWidthOrHeight / Expand / Shrink） | 创建 Canvas 时自动应用 |
 | Match W/H | CanvasScaler matchWidthOrHeight（仅 MatchWidthOrHeight 模式） | 创建 Canvas 时自动应用 |
 | Project Notes | 项目备注 | 注入 Prompt，Agent 遵循项目约定 |
+| Asset Directories | 统一带角色的资产目录条目（自动迁移旧配置） | 约束搜索与索引范围 |
+| Typography | 字体角色与文本样式预设（支持宿主同步与自定义字段） | 注入排版规范并在计划预览中按预设渲染字体/描边/阴影 |
 | Sprite Mapping | 角色 → Sprite 路径 + Image Type | Agent 优先直接使用映射路径，跳过搜索 |
 | Prefab Mapping | 角色 → Prefab 路径 | Agent 优先 `instantiate_prefab` 而非从零创建 |
 | Component Overrides | Text/Button/Image/InputField + 自定义组件 | UICreator 创建时使用指定组件（如 TMP） |

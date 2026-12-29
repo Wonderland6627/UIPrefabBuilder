@@ -13,6 +13,7 @@
 </p>
 
 <p align="center">
+  <a href="#-效果与用法">效果与用法</a> •
   <a href="#-features">Features</a> •
   <a href="#-installation">Installation</a> •
   <a href="#-quick-start">Quick Start</a> •
@@ -23,10 +24,26 @@
 
 ---
 
-## 📸 Preview
+## 📸 效果与用法
+
+打开 **Window → UI Prefab Builder**，附上设计稿，输入「根据设计稿 实现此UI」，即可先预览计划再生成界面。
+
+**Builder 窗口**
 
 <p align="center">
-  <img src="Documentation~/Images/builder-window.png" alt="Builder Window Screenshot" width="900"/>
+  <img src="Documentation~/Images/builder-window.png" alt="Builder 窗口" width="900"/>
+</p>
+
+**设计稿**
+
+<p align="center">
+  <img src="Documentation~/Images/ui.png" alt="设计稿" width="280"/>
+</p>
+
+**UI Plan**
+
+<p align="center">
+  <img src="Documentation~/Images/ui_plan.png" alt="UI Plan" width="900"/>
 </p>
 
 ---
@@ -135,6 +152,7 @@ https://github.com/Wonderland6627/UIPrefabBuilder.git?path=Packages/com.indey.ui
 ### 示例指令
 
 ```
+"根据设计稿 实现此UI"
 "搜索项目里所有 dialog 相关的 Sprite，创建一个设置弹窗"
 "批量创建 3x4 的物品网格，每格包含图标和数量文字"
 "给现有的 Canvas 添加一个底部导航栏，包含 4 个按钮"

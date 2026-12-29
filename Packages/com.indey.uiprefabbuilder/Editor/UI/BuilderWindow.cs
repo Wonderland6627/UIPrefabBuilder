@@ -27,6 +27,8 @@ namespace Indey.UIPrefabBuilder.UI
         [NonSerialized] private float _bubbleLayoutWidth = -1f;
         [NonSerialized] private int _bubbleLayoutCount = -1;
         [NonSerialized] private int _chatVisibleFirst;
+        [NonSerialized] private float _chatViewportHeight;
+        [NonSerialized] private bool _chatHasVerticalScrollbar;
         [NonSerialized] private int _chatVisibleLast;
         [NonSerialized] private bool _chatShowThinking;
         [NonSerialized] private bool _chatShowStreaming;
@@ -47,7 +49,10 @@ namespace Indey.UIPrefabBuilder.UI
         [NonSerialized] private int _inputUndoIndex = -1;
         [NonSerialized] private string _inputUndoGroup;
         [NonSerialized] private double _lastInputTypingTime;
+        [NonSerialized] private bool _inputUndoActive;
         private const int MaxInputUndoEntries = 100;
+        private const string ChatInputControlName = "UIPrefabBuilder.ChatInput";
+        private const string TaskScopeControlName = "UIPrefabBuilder.TaskScope";
         private PlanReviewPanel _planWindow;
         private PlanCard _pendingPlan;
         private PlanCard _buildingPlan;
@@ -241,7 +246,6 @@ namespace Indey.UIPrefabBuilder.UI
         private void OnGUI()
         {
             InitStyles();
-            HandleInputUndoShortcuts();
             DrawHeader();
 
             var bodyRect = new Rect(0, EditorStyles.toolbar.fixedHeight, position.width, position.height - EditorStyles.toolbar.fixedHeight);
@@ -254,6 +258,9 @@ namespace Indey.UIPrefabBuilder.UI
             // Left split within leftAndCenter
             var leftPanelRect = _hSplitLeft.BeginSplit(leftAndCenterRect);
             var centerPanelRect = _hSplitLeft.EndSplit(leftAndCenterRect);
+
+            UpdateInputUndoFocus(leftPanelRect, centerPanelRect, rightPanelRect);
+            HandleInputUndoShortcuts();
 
             // Right splitter handle (between center and right) — reverse resize from right edge
             var rightSplitterRect = new Rect(rightPanelRect.x - 4f, bodyRect.y, 4f, bodyRect.height);
@@ -351,10 +358,15 @@ namespace Indey.UIPrefabBuilder.UI
 
         private void DrawChatArea()
         {
-            float layoutWidth = Mathf.Max(120f, _centerWidth);
+            float layoutWidth = GetChatContentWidth();
             bool layout = Event.current.type == EventType.Layout;
             if (layout)
+            {
                 EnsureBubbleLayout(layoutWidth);
+                UpdateChatScrollbarState();
+                layoutWidth = GetChatContentWidth();
+                EnsureBubbleLayout(layoutWidth);
+            }
 
             _chatScroll = EditorGUILayout.BeginScrollView(_chatScroll, GUILayout.ExpandHeight(true));
             try
@@ -414,7 +426,26 @@ namespace Indey.UIPrefabBuilder.UI
             finally
             {
                 EditorGUILayout.EndScrollView();
+                if (Event.current.type == EventType.Repaint)
+                {
+                    var scrollRect = GUILayoutUtility.GetLastRect();
+                    if (scrollRect.height > 1f)
+                        _chatViewportHeight = scrollRect.height;
+                }
             }
+        }
+
+        private void UpdateChatScrollbarState()
+        {
+            float viewportHeight = _chatViewportHeight > 1f
+                ? _chatViewportHeight
+                : Mathf.Max(180f, position.height - 190f);
+            float totalHeight = _bubbleOffsets != null && _bubbleOffsets.Count > 0
+                ? _bubbleOffsets[_bubbleOffsets.Count - 1]
+                : 0f;
+            if (_chatShowThinking) totalHeight += 64f;
+            if (_chatShowStreaming) totalHeight += 64f;
+            _chatHasVerticalScrollbar = totalHeight > viewportHeight + 1f;
         }
 
         private void CaptureChatWindow(float layoutWidth)
@@ -507,12 +538,31 @@ namespace Indey.UIPrefabBuilder.UI
             return Mathf.Clamp(low, 0, _bubbles.Count);
         }
 
+        private static bool IsSystemFullWidthBubble(BubbleType type)
+        {
+            return type == BubbleType.Directive;
+        }
+
+        private float GetVerticalScrollbarWidth()
+        {
+            if (!_chatHasVerticalScrollbar) return 0f;
+            float fixedWidth = GUI.skin != null && GUI.skin.verticalScrollbar != null
+                ? GUI.skin.verticalScrollbar.fixedWidth
+                : 0f;
+            return fixedWidth > 0f ? fixedWidth + 2f : 18f;
+        }
+
+        private float GetChatContentWidth()
+        {
+            return Mathf.Max(220f, _centerWidth - GetVerticalScrollbarWidth());
+        }
+
         private static float EstimateBubbleHeight(ChatBubble bubble, float width)
         {
             if (bubble == null) return 0f;
             if (bubble.Type == BubbleType.Plan) return PlanCardHeight;
             int chars = (bubble.Content?.Length ?? 0) + (bubble.Note?.Length ?? 0);
-            float textWidth = Mathf.Max(120f, width * (bubble.Type == BubbleType.User ? 0.55f : 0.78f));
+            float textWidth = Mathf.Max(120f, width * (IsSystemFullWidthBubble(bubble.Type) ? 0.95f : 0.78f));
             float lines = Mathf.Max(1f, chars / Mathf.Max(24f, textWidth / 7f));
             float baseHeight = 42f + lines * 18f;
             if (bubble.Type == BubbleType.Code)
@@ -520,6 +570,14 @@ namespace Indey.UIPrefabBuilder.UI
             else if (bubble.Type == BubbleType.Directive)
                 baseHeight += 26f;
             return baseHeight + 4f;
+        }
+
+        private float GetBubbleWidth(BubbleType type)
+        {
+            float fullWidth = Mathf.Max(220f, GetChatContentWidth() - 8f);
+            if (IsSystemFullWidthBubble(type))
+                return fullWidth;
+            return Mathf.Clamp(fullWidth * 0.78f, 200f, fullWidth);
         }
 
         private void UpdateBubbleHeight(int index, ChatBubble bubble)
@@ -573,7 +631,7 @@ namespace Indey.UIPrefabBuilder.UI
             if (b == null) return;
             if (b.Type == BubbleType.Plan)
             {
-                DrawPlanCard(b.Plan);
+                DrawPlanCard(b.Plan, true);
                 return;
             }
             var cache = GetRenderCache(b);
@@ -602,40 +660,38 @@ namespace Indey.UIPrefabBuilder.UI
                 default: style = _aiBubble; break;
             }
 
-            float maxBubbleWidth = b.Type == BubbleType.ToolCall
-                ? Mathf.Clamp(_centerWidth - 28f, 260f, 560f)
-                : position.width * 0.55f;
+            float bubbleWidth = cache.BubbleWidth;
+            float contentWidth = cache.ContentWidth;
 
             EditorGUILayout.BeginHorizontal();
 
             if (isUser)
             {
                 GUILayout.FlexibleSpace();
-                GUILayout.Space(20);
             }
             else
             {
                 GUILayout.Space(4);
             }
 
-            EditorGUILayout.BeginVertical(style, GUILayout.MaxWidth(maxBubbleWidth));
+            EditorGUILayout.BeginVertical(style, GUILayout.Width(bubbleWidth));
 
             if (b.Type == BubbleType.Thinking)
             {
                 GUILayout.Label(ThinkingTitle(b.TimingOpen), EditorStyles.miniBoldLabel);
-                DrawWrappedText(b.Content, EditorStyles.wordWrappedMiniLabel, maxBubbleWidth - 24f, cache.ContentHeight);
+                DrawWrappedText(b.Content, EditorStyles.wordWrappedMiniLabel, contentWidth, cache.ContentHeight);
             }
             else if (b.Type == BubbleType.ToolCall)
             {
-                DrawToolCall(cache, maxBubbleWidth - 24f);
+                DrawToolCall(cache, contentWidth);
             }
             else if (b.Type == BubbleType.AI || b.Type == BubbleType.AIStream)
             {
-                DrawMarkdownContent(cache, maxBubbleWidth - 16f);
+                DrawMarkdownContent(cache, contentWidth);
             }
             else
             {
-                DrawWrappedText(b.Content, EditorStyles.wordWrappedLabel, maxBubbleWidth - 24f, cache.ContentHeight);
+                DrawWrappedText(b.Content, EditorStyles.wordWrappedLabel, contentWidth, cache.ContentHeight);
             }
 
             if (b.AttachedFilePaths != null && b.AttachedFilePaths.Count > 0)
@@ -654,7 +710,7 @@ namespace Indey.UIPrefabBuilder.UI
             }
             else
             {
-                GUILayout.Space(20);
+                GUILayout.Space(4);
                 GUILayout.FlexibleSpace();
             }
 
@@ -733,7 +789,9 @@ namespace Indey.UIPrefabBuilder.UI
             var bodyHeight = cache.ContentHeight;
             float elapsedExtra = ElapsedText(b) != null ? 18f : 0f;
 
-            EditorGUILayout.BeginVertical(_directiveBubble);
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Space(4);
+            EditorGUILayout.BeginVertical(_directiveBubble, GUILayout.Width(cache.BubbleWidth));
             EditorGUILayout.BeginHorizontal();
             var accentHeight = 16f + bodyHeight + elapsedExtra;
             var accent = GUILayoutUtility.GetRect(3f, accentHeight, GUILayout.Width(3f), GUILayout.Height(accentHeight));
@@ -759,6 +817,9 @@ namespace Indey.UIPrefabBuilder.UI
             }
 
             EditorGUILayout.EndVertical();
+            GUILayout.Space(4);
+            GUILayout.FlexibleSpace();
+            EditorGUILayout.EndHorizontal();
             GUILayout.Space(4);
         }
 
@@ -843,7 +904,7 @@ namespace Indey.UIPrefabBuilder.UI
 
         private ChatBubbleRenderCache GetRenderCache(ChatBubble bubble)
         {
-            float sourceWidth = Mathf.Max(120f, _centerWidth);
+            float sourceWidth = GetChatContentWidth();
             float windowWidth = Mathf.Max(120f, position.width);
             bool proSkin = EditorGUIUtility.isProSkin;
             if (bubble.RenderCache != null && bubble.RenderCache.Matches(bubble, sourceWidth, windowWidth, proSkin, ElapsedText(bubble) != null))
@@ -862,9 +923,10 @@ namespace Indey.UIPrefabBuilder.UI
                 HasElapsed = hasElapsed
             };
 
+            cache.BubbleWidth = GetBubbleWidth(bubble.Type);
+
             if (bubble.Type == BubbleType.Code)
             {
-                cache.BubbleWidth = Mathf.Max(280f, _centerWidth - 20f);
                 cache.ContentWidth = Mathf.Max(160f, cache.BubbleWidth - 56f);
                 cache.Code = string.IsNullOrEmpty(bubble.Content) ? " " : bubble.Content;
                 int lines = 1;
@@ -885,7 +947,7 @@ namespace Indey.UIPrefabBuilder.UI
             }
             else if (bubble.Type == BubbleType.Directive)
             {
-                cache.ContentWidth = Mathf.Max(140f, _centerWidth - 64f);
+                cache.ContentWidth = Mathf.Max(140f, cache.BubbleWidth - 44f);
                 cache.DirectiveBody = FormatDirectiveBody(bubble.Content);
                 cache.DirectiveHeading = DirectiveHeading(bubble.Content);
                 cache.DirectiveHeadingHeight = Mathf.Max(16f, _directiveTitle.CalcHeight(new GUIContent(cache.DirectiveHeading), cache.ContentWidth));
@@ -898,12 +960,9 @@ namespace Indey.UIPrefabBuilder.UI
             }
             else
             {
-                cache.BubbleWidth = bubble.Type == BubbleType.ToolCall
-                    ? Mathf.Clamp(_centerWidth - 28f, 260f, 560f)
-                    : position.width * 0.55f;
                 cache.ContentWidth = bubble.Type == BubbleType.AI || bubble.Type == BubbleType.AIStream
-                    ? cache.BubbleWidth - 16f
-                    : cache.BubbleWidth - 24f;
+                    ? Mathf.Max(120f, cache.BubbleWidth - 16f)
+                    : Mathf.Max(120f, cache.BubbleWidth - 24f);
 
                 if (bubble.Type == BubbleType.ToolCall)
                 {
@@ -1006,6 +1065,7 @@ namespace Indey.UIPrefabBuilder.UI
 
             _inputScroll = EditorGUILayout.BeginScrollView(_inputScroll, GUILayout.Height(55));
             EditorGUI.BeginChangeCheck();
+            GUI.SetNextControlName(ChatInputControlName);
             var nextInput = EditorGUILayout.TextArea(_input, _inputStyle, GUILayout.ExpandHeight(true));
             if (EditorGUI.EndChangeCheck())
             {
@@ -1088,6 +1148,7 @@ namespace Indey.UIPrefabBuilder.UI
                 return;
             }
             EditorGUI.BeginChangeCheck();
+            GUI.SetNextControlName(TaskScopeControlName);
             var scope = EditorGUILayout.TextField((isRunning ? _agent.TaskAssetScope : _taskAssetScope) ?? "", GUILayout.Width(120));
             if (EditorGUI.EndChangeCheck())
             {
@@ -1147,11 +1208,14 @@ namespace Indey.UIPrefabBuilder.UI
             DrawPlanCard(card);
         }
 
-        private void DrawPlanCard(PlanCard card)
+        private void DrawPlanCard(PlanCard card, bool insideChatScroll = false)
         {
             var area = GUILayoutUtility.GetRect(1, PlanCardHeight, GUILayout.ExpandWidth(true));
             if (card == null) return;
-            var rect = new Rect(area.x + 4, area.y + 2, Mathf.Min(560, area.width - 12), PlanCardHeight - 8);
+            float cardWidth = insideChatScroll
+                ? Mathf.Min(GetBubbleWidth(BubbleType.Plan), Mathf.Max(220f, area.width - 8f))
+                : Mathf.Max(220f, area.width - 8f);
+            var rect = new Rect(area.x + 4, area.y + 2, cardWidth, PlanCardHeight - 8);
             GUI.Box(rect, GUIContent.none, EditorStyles.helpBox);
             var editable = CanEdit(card);
             float x = rect.x + 12, width = rect.width - 24;
@@ -2169,6 +2233,29 @@ namespace Indey.UIPrefabBuilder.UI
                 _inputUndoStack.RemoveAt(0);
             _inputUndoIndex = _inputUndoStack.Count - 1;
             _inputUndoGroup = group;
+            _inputUndoActive = true;
+        }
+
+        private void UpdateInputUndoFocus(Rect leftPanelRect, Rect centerPanelRect, Rect rightPanelRect)
+        {
+            var ev = Event.current;
+            if (ev.type != EventType.MouseDown && ev.type != EventType.DragPerform)
+                return;
+
+            if (leftPanelRect.Contains(ev.mousePosition) || rightPanelRect.Contains(ev.mousePosition))
+                _inputUndoActive = false;
+            else if (centerPanelRect.Contains(ev.mousePosition))
+                _inputUndoActive = true;
+        }
+
+        private bool ShouldHandleInputUndo()
+        {
+            var focused = GUI.GetNameOfFocusedControl();
+            if (focused == ChatInputControlName || focused == TaskScopeControlName)
+                return true;
+            if (EditorGUIUtility.editingTextField)
+                return false;
+            return _inputUndoActive;
         }
 
         private void HandleInputUndoShortcuts()
@@ -2176,6 +2263,9 @@ namespace Indey.UIPrefabBuilder.UI
             var ev = Event.current;
             if (ev.type == EventType.MouseDown)
                 _inputUndoGroup = null;
+
+            if (!ShouldHandleInputUndo())
+                return;
 
             bool redo;
             if (ev.type == EventType.KeyDown && (ev.control || ev.command) && !ev.alt &&

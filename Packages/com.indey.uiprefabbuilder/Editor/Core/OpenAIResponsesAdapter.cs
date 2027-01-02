@@ -173,7 +173,7 @@ namespace Indey.UIPrefabBuilder.Core
             Action<string> onToken,
             Action<string> onThinkingToken,
             CancellationToken ct,
-            TimeSpan budget)
+            TimeSpan idleBudget)
         {
             var contentBuf = new StringBuilder();
             var thinkingBuf = new StringBuilder();
@@ -182,27 +182,35 @@ namespace Indey.UIPrefabBuilder.Core
             int promptTokens = 0, completionTokens = 0, reasoningTokens = 0;
             int sseParseErrors = 0;
             bool receivedCompleted = false;
-            var deadline = DateTime.UtcNow + budget;
+            var maxTotalBudget = TimeSpan.FromSeconds(Math.Max(idleBudget.TotalSeconds * 4, 600));
+            var totalDeadline = DateTime.UtcNow + maxTotalBudget;
 
             using var stream = await resp.Content.ReadAsStreamAsync();
             using var reader = new StreamReader(stream);
             string currentEvent = null;
             while (!reader.EndOfStream && !ct.IsCancellationRequested)
             {
-                var remaining = deadline - DateTime.UtcNow;
-                if (remaining <= TimeSpan.Zero)
-                    throw new TimeoutException($"Model response exceeded {budget.TotalSeconds:0}s.");
+                var totalRemaining = totalDeadline - DateTime.UtcNow;
+                if (totalRemaining <= TimeSpan.Zero)
+                    throw new TimeoutException($"Model response exceeded max total duration of {maxTotalBudget.TotalSeconds:0}s.");
+
+                var hitTotalCap = totalRemaining <= idleBudget;
+                var waitBudget = hitTotalCap ? totalRemaining : idleBudget;
 
                 var lineTask = reader.ReadLineAsync();
-                var timeoutTask = Task.Delay(remaining, ct);
+                using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                var timeoutTask = Task.Delay(waitBudget, delayCts.Token);
                 var completed = await Task.WhenAny(lineTask, timeoutTask);
                 if (completed != lineTask)
                 {
                     try { stream.Close(); } catch { }
                     ObserveAbandoned(lineTask);
                     ct.ThrowIfCancellationRequested();
-                    throw new TimeoutException($"Model response exceeded {budget.TotalSeconds:0}s without completing.");
+                    throw new TimeoutException(hitTotalCap
+                        ? $"Model response exceeded max total duration of {maxTotalBudget.TotalSeconds:0}s."
+                        : $"Model stream stalled for {idleBudget.TotalSeconds:0}s without new data.");
                 }
+                delayCts.Cancel();
 
                 var line = await lineTask;
                 if (string.IsNullOrEmpty(line))

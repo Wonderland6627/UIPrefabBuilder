@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://unity.com/releases/editor/whats-new/2021.3.0"><img src="https://img.shields.io/badge/Unity-2021.3%2B-blue?logo=unity" alt="Unity 2021.3+"/></a>
-  <img src="https://img.shields.io/badge/version-0.7.0-green" alt="Version"/>
+  <img src="https://img.shields.io/badge/version-0.7.1-green" alt="Version"/>
   <img src="https://img.shields.io/badge/platform-Editor%20Only-lightgrey" alt="Platform"/>
   <img src="https://img.shields.io/badge/LLM-OpenAI%20Compatible-orange?logo=openai" alt="LLM"/>
   <img src="https://img.shields.io/badge/license-MIT-purple" alt="License"/>
@@ -85,7 +85,7 @@ https://github.com/Wonderland6627/UIPrefabBuilder.git?path=Packages/com.indey.ui
 如需锁定版本，可追加 `#v版本号`：
 
 ```
-https://github.com/Wonderland6627/UIPrefabBuilder.git?path=Packages/com.indey.uiprefabbuilder#v0.7.0
+https://github.com/Wonderland6627/UIPrefabBuilder.git?path=Packages/com.indey.uiprefabbuilder#v0.7.1
 ```
 
 ### 方式二：手动编辑 manifest.json
